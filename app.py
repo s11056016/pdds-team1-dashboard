@@ -282,8 +282,6 @@ app.layout = html.Div(className="page", children=[
                 ]),
                 html.H1("Revenue Operations Dashboard"),
                 html.P("For the Operations Team", className="audience"),
-                html.P("Why did revenue change, and which VIP tier and channel should we look at first?",
-                       className="question"),
             ]),
             html.Details(className="start", children=[
                 html.Summary("Start here ▾"),
