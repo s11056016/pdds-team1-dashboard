@@ -1,6 +1,6 @@
-# Revenue review · Fishing operations (Team 01)
+# Revenue review · Fishing Game Corporation (Team 01)
 
-An interactive Dash dashboard for an **operations team leader**.
+An interactive Dash dashboard for an **operations manager** at Fishing Game Corporation, a fictional fishing-game company made up for this course project.
 
 - **Question:** Why did gaming revenue change in the review period, and which VIP tier and channel should the team look at first?
 - **Decision:** which VIP tier and channel to investigate or strengthen.

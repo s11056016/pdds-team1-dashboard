@@ -148,3 +148,13 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 4px; }
 .spark.small { width: 96px; height: 36px; }
 .ctx-note { margin: 4px 0 0; font-size: 12px; color: var(--ink-2); border-top: 1px solid #f0f1f3; padding-top: 5px; }
 @media (max-width: 960px) { .ctx-rows { grid-template-columns: 1fr; } }
+
+/* Company wordmark and audience line */
+.brand { display: flex; align-items: center; gap: 8px; font-size: 13px; margin-bottom: 4px; }
+.brand-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px;
+  border-radius: 6px; background: var(--blue); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.02em;
+}
+.brand-name { font-weight: 600; color: var(--ink); }
+.brand-team { color: var(--ink-2); font-size: 12px; border-left: 1px solid var(--line); padding-left: 8px; }
+.audience { margin: 1px 0 0; font-size: 12px; font-weight: 600; color: var(--blue); }

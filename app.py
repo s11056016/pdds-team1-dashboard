@@ -267,15 +267,21 @@ def card(title, sub_id, graph_id, table_id, info=None, note=None):
     ])
 
 
-app = Dash(__name__, title="Revenue review · Fishing operations")
+COMPANY = "Fishing Game Corporation"  # fictional company name for the page
+app = Dash(__name__, title=f"Revenue review · {COMPANY}")
 server = app.server  # for gunicorn on Render
 
 app.layout = html.Div(className="page", children=[
     html.Header(className="top", children=[
         html.Div(className="top-row", children=[
             html.Div([
-                html.Div("FISHING OPERATIONS · TEAM 01", className="eyebrow"),
+                html.Div(className="brand", children=[
+                    html.Span("FG", className="brand-mark"),
+                    html.Span(COMPANY, className="brand-name"),
+                    html.Span("Team 01", className="brand-team"),
+                ]),
                 html.H1("Revenue review"),
+                html.P("Revenue Operations Dashboard · for Operations Managers", className="audience"),
                 html.P("Why did revenue change, and which VIP tier and channel should we look at first?",
                        className="question"),
             ]),
@@ -378,8 +384,9 @@ app.layout = html.Div(className="page", children=[
                                         "Green = increase. Arrows (▲ ▼) always show the direction too."),
         ]),
     ]),
-    html.Footer(f"Synthetic data · {FIRST_DAY.day} {FIRST_DAY:%b} – {LAST_DAY.day} {LAST_DAY:%b %Y} · "
-                "Revenue in game credits · created with generate_db.py"),
+    html.Footer(f"{COMPANY} is a fictional company for a course project. Synthetic data · "
+                f"{FIRST_DAY.day} {FIRST_DAY:%b} – {LAST_DAY.day} {LAST_DAY:%b %Y} · Revenue in game credits · "
+                "created with generate_db.py"),
 ])
 
 
