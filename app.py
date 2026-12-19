@@ -333,12 +333,12 @@ app.layout = html.Div(className="page", children=[
 
     # View 1 - daily revenue (was "weekly revenue")
     card("Daily revenue", "trend-sub", "trend-graph", "trend-table",
-         info="One point per day, so a selected period never has to wait for a full week. "
-              f"The chart starts {USUAL_WEEKS} weeks before the review period; double-click it to see every day "
-              f"since {FIRST_DAY.day} {FIRST_DAY:%b}. The gray band is the usual range: the middle 80% of daily revenue "
-              f"(10th to 90th percentile) in the {USUAL_WEEKS} weeks right before the review period, drawn only over those "
-              "weeks. The dashed line is the mean: the average daily revenue of every day in the data, from the first day "
-              "to the last. "
+         info="One point per day, every day since "
+              f"{FIRST_DAY.day} {FIRST_DAY:%b}, so a selected period never has to wait for a full week. "
+              "The gray band is the usual range: the middle 80% of daily revenue "
+              f"(10th to 90th percentile) in the {USUAL_WEEKS} weeks right before the review period. It starts at those "
+              "weeks and continues through the review period, so the review days can be compared with it. The dashed line "
+              "is the mean: the average daily revenue of every day in the data, from the first day to the last. "
               "Blue is the review period; the bars above the chart mark the comparison and review periods. "
               "The y-axis starts near the data, not at zero, so changes are easy to see."),
 
@@ -587,7 +587,7 @@ def update_trend(start, end, vip):
     # Usual range: the middle 80% of days in the 8 weeks right before the review period, drawn only over those weeks
     if len(history) >= 14:
         lo, hi = history.quantile(0.10), history.quantile(0.90)
-        fig.add_shape(type="rect", xref="x", yref="y", x0=usual_from - half, x1=r0 - half, y0=lo, y1=hi,
+        fig.add_shape(type="rect", xref="x", yref="y", x0=usual_from - half, x1=r1 + half, y0=lo, y1=hi,
                       fillcolor="#000000", opacity=0.07, line_width=0, layer="below")
         fig.add_annotation(x=usual_from, y=hi, xanchor="left", yanchor="bottom", showarrow=False,
                            text=f"Usual range · {usual_dates}", bgcolor="rgba(255,255,255,0.85)",
@@ -607,11 +607,11 @@ def update_trend(start, end, vip):
     add_period_strips(fig, p, narrow=True)
     base_layout(fig, height)
     fig.update_layout(hovermode="x", margin=dict(t=58, b=36, r=96))
-    shown = s[(s.index >= usual_from) & (s.index <= r1)]  # what is on screen at first
-    span = max(shown.max() - shown.min(), 1)
-    fig.update_xaxes(range=[usual_from - pd.Timedelta(days=1), r1 + pd.Timedelta(days=1)], tickformat="%d %b",
+    span = max(s.max() - s.min(), 1)  # every day in the data is on screen
+    fig.update_xaxes(range=[s.index[0] - pd.Timedelta(days=2), s.index[-1] + pd.Timedelta(days=2)],
+                     tickformat="%d %b", dtick="M1", ticklabelmode="period",
                      showspikes=True, spikemode="across", spikethickness=1, spikecolor=AXIS, spikedash="solid")
-    fig.update_yaxes(range=[shown.min() - span * 0.25, shown.max() + span * 0.10], tickformat="~s",
+    fig.update_yaxes(range=[s.min() - span * 0.25, s.max() + span * 0.10], tickformat="~s",
                      title=dict(text="Revenue per day", font=dict(color=INK_2)))
 
     lo_day = c0 if p["has_comparison"] else r0
