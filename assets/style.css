@@ -52,7 +52,7 @@ h1 { font-size: 22px; font-weight: 600; margin: 2px 0 0; letter-spacing: -0.01em
 /* Filter bar: stays at the top while scrolling */
 .controls {
   position: sticky; top: 0; z-index: 20;
-  display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: flex-end;
+  display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: flex-end;
   background: rgba(246, 247, 249, 0.96); backdrop-filter: blur(4px);
   border-bottom: 1px solid var(--line);
   margin: 0 -20px 14px; padding: 10px 40px;
@@ -74,11 +74,52 @@ h1 { font-size: 22px; font-weight: 600; margin: 2px 0 0; letter-spacing: -0.01em
 .compare-box b { color: var(--ink); font-weight: 600; }
 .vip-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .vip-pills label {
-  display: inline-flex; align-items: center; gap: 4px; margin-right: 4px; padding: 4px 10px;
+  display: inline-flex; align-items: center; gap: 4px; margin-right: 3px; padding: 4px 10px;
   border: 1px solid var(--line); border-radius: 999px; cursor: pointer; font-size: 13px; background: var(--surface);
 }
 .vip-pills label:has(input:checked) { background: var(--blue-soft); border-color: #b9d3f6; color: #174ea6; }
-.vip-pills input { accent-color: var(--blue); margin: 0; }
+.vip-pills input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.vip-pills label:has(input:checked) { font-weight: 600; }
+.vip-pills label:has(input:focus-visible) { outline: 2px solid var(--blue); outline-offset: 1px; }
+.vip-pills label { position: relative; user-select: none; }
+
+/* Compact filter bar: comparison dates sit beside the picker; chips without checkboxes */
+.picker-row { gap: 6px; flex-direction: column; align-items: flex-start; }
+.compare-inline { display: flex; align-items: center; gap: 8px; flex-basis: 100%; font-size: 12px; }
+.compare-inline .compare-box { min-height: 0; padding: 2px 10px; border-radius: 6px; font-size: 13px; }
+.vip-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.vip-pills label { margin: 0 !important; padding: 4px 10px; font-size: 12.5px; }
+.vip-pills .dash-options-list-option-wrapper { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+/* When everything is selected, the chips look neutral and "All" is the active one */
+.vip-row:not(:has(input:not(:checked))) .vip-pills label {
+  background: var(--surface); border-color: var(--line); color: var(--ink); font-weight: 400;
+}
+.vip-row:not(:has(input:not(:checked))) .preset {
+  background: var(--blue-soft); border-color: #b9d3f6; color: #174ea6; font-weight: 600;
+}
+
+/* Focus bar: says what every chart is filtered to; charts are linked by clicking */
+.focus-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: -4px 0 12px; padding: 8px 14px; border-radius: 10px; font-size: 13px; color: var(--ink-2);
+  background: var(--surface); border: 1px dashed #c9ced6;
+}
+.focus-bar:has(.focus-tag) { background: var(--blue-soft); border: 1px solid #b9d3f6; color: #174ea6; }
+.focus-bar b { color: var(--ink); }
+.focus-bar:has(.focus-tag) b { color: #174ea6; }
+.focus-tag {
+  display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 999px;
+  background: var(--blue); color: #fff; font-size: 11px; font-weight: 600; letter-spacing: 0.02em;
+}
+.focus-clear { background: #fff; }
+
+/* Charts you can click: a small hint and a pointer cursor */
+.card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.click-hint { font-size: 11px; font-weight: 600; color: var(--blue); white-space: nowrap; }
+.clickable .js-plotly-plot .nsewdrag,
+.clickable .js-plotly-plot .cursor-crosshair,
+.clickable .js-plotly-plot .cursor-default { cursor: pointer !important; }
+.clickable .js-plotly-plot .annotation[data-index] { cursor: pointer; }
 
 /* KPI row */
 .kpi-row { display: grid; grid-template-columns: 1.3fr 1fr 1fr; gap: 14px; margin-bottom: 14px; }

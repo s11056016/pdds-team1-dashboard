@@ -80,8 +80,19 @@ Designed pattern in the data (modelled on real game operations):
 
 Shared controls (one bar above the charts that stays on screen while scrolling): review period with any
 start and end date (default: the last two full weeks, 16–29 Nov), an automatic comparison period of the same
-length shown with its dates, and VIP segments.
-Clicking a VIP bar or a grid row focuses the page on that VIP tier.
+length shown with its dates, VIP segments and channels.
+
+**Linked charts (cross-filtering).** Every chart is linked to the same focus, so one click changes the whole page:
+
+| Click | Focus | What changes |
+|---|---|---|
+| A bar in Revenue by VIP | that VIP tier (click more bars to add them) | headline, KPI row, daily revenue, channel chart; the other bars fade |
+| A line, or its name, in Daily bets by channel | that channel (click more to add them) | headline, KPI row, daily revenue, VIP bars (counted in that channel only); the other lines fade |
+| A cell in the VIP × channel grid | that VIP tier **and** channel | everything above; the other cells fade. Click the same cell again to show everything |
+
+A bar under the filters always says what the page is focused on, with a **Show everything** button.
+The VIP and channel chips in the filter bar show the same focus and can be clicked directly.
+When the focus includes Festival, the daily mean and usual range only count days since it opened (15 Nov).
 
 ## Changes made after the TA and instructor feedback
 
@@ -107,6 +118,8 @@ Clicking a VIP bar or a grid row focuses the page on that VIP tier.
 - No AI-generated insight panel; the headline is calculated directly from the data.
 - Glossary for game terms (Main, Event, Premium, Practice, Festival, usual range) and a short "Start here" guide.
 - A compact page: a short header, a smaller KPI row and shorter charts.
+- Linked charts like the reference dashboard: click a VIP bar, a channel line or a grid cell and every other
+  chart, the headline and the KPI row update to that group (see the table above).
 - Every chart names both periods with their dates (for example "Comparison · 2–15 Nov", "Review · 16–29 Nov").
 - A clean product-dashboard style: white cards, hairline borders, one accent colour; players and bets stay gray so
   revenue stands out.
