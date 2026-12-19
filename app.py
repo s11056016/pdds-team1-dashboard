@@ -1,0 +1,778 @@
+"""
+Revenue review - Fishing operations dashboard (Team 01)
+Python + SQLite + pandas + Plotly + Dash
+
+User:      operations team leader
+Question:  Why did gaming revenue change in the review period, and which VIP tier
+           and channel should the team look at first?
+Decision:  which VIP tier and channel to investigate / strengthen.
+
+Page order:  filters -> KPI row -> daily revenue -> VIP + channel -> VIP x channel drill-down
+
+Run locally:   pip install -r requirements.txt   then   python app.py   (http://127.0.0.1:8050)
+On Render:     start command   gunicorn app:server
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+from datetime import date, timedelta
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
+
+DB_PATH = Path(__file__).with_name("fishing_game.db")
+
+# ---------------------------------------------------------------- colours
+# Blue = review period, light gray = comparison period,
+# red = decrease, green = increase, mid gray = everything else.
+BLUE = "#257de0"
+COMP_GRAY = "#c4c4c4"
+RED = "#dc3c3d"
+GREEN = "#0aac23"
+GREEN_TEXT = "#006c10"
+INK = "#1f2328"
+INK_2 = "#5f6368"
+GRID = "#eef0f2"
+AXIS = "#c2c2c2"
+LINE_GRAY = "#a3a3a3"
+FONT = 'Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
+HEAT_SCALE = [[0.0, "#c62f30"], [0.5, "#f2f2f2"], [1.0, "#0a8a1e"]]  # loss - none - gain
+USUAL_WEEKS = 12  # usual range = up to 12 weeks before the comparison period
+
+
+# ---------------------------------------------------------------- data access
+def run_sql(sql: str, params: tuple = ()) -> pd.DataFrame:
+    """Run one read-only query against the SQLite database."""
+    with closing(sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)) as con:
+        return pd.read_sql_query(sql, con, params=params)
+
+
+@lru_cache(maxsize=1)
+def data_range() -> tuple[date, date]:
+    r = run_sql("SELECT MIN(DATE(bet_time)) AS first_day, MAX(DATE(bet_time)) AS last_day FROM bets")
+    return date.fromisoformat(r.at[0, "first_day"]), date.fromisoformat(r.at[0, "last_day"])
+
+
+@lru_cache(maxsize=1)
+def tiers() -> list[tuple[int, str]]:
+    return list(run_sql("SELECT vip_tier_id, tier_name FROM vip_tiers ORDER BY vip_tier_id")
+                .itertuples(index=False, name=None))
+
+
+@lru_cache(maxsize=1)
+def channels() -> pd.DataFrame:
+    return run_sql("SELECT channel_id, channel_name, launch_date FROM channels ORDER BY channel_id")
+
+
+FIRST_DAY, LAST_DAY = data_range()
+TIER_NAMES = [name for _, name in tiers()]
+TIER_ID = {name: tid for tid, name in tiers()}
+CHANNEL_NAMES = channels()["channel_name"].tolist()
+LAUNCH = channels().set_index("channel_name")["launch_date"].map(pd.Timestamp)
+FESTIVAL_LAUNCH = LAUNCH.get("Festival")
+
+
+def vip_filter_sql(selected) -> tuple[str, tuple]:
+    """Extra WHERE text that keeps only the selected VIP tiers (needs players p in the query)."""
+    chosen = [t for t in (selected or []) if t in TIER_ID]
+    if not chosen or len(chosen) == len(TIER_ID):
+        return "", ()
+    return f" AND p.vip_tier_id IN ({','.join('?' * len(chosen))})", tuple(TIER_ID[t] for t in chosen)
+
+
+@lru_cache(maxsize=64)
+def daily_series(vip_key: tuple) -> pd.DataFrame:
+    """Daily revenue, bets and active players for the selected VIP tiers, every day in the data."""
+    where, params = vip_filter_sql(list(vip_key))
+    df = run_sql(f"""
+        SELECT DATE(b.bet_time)            AS day,
+               SUM(b.wager - b.payout)     AS revenue,
+               COUNT(*)                    AS bets,
+               COUNT(DISTINCT b.player_id) AS players
+        FROM bets b
+        JOIN players p ON p.player_id = b.player_id
+        WHERE 1 = 1{where}
+        GROUP BY day
+        ORDER BY day""", params)
+    df["day"] = pd.to_datetime(df["day"])
+    return df.set_index("day").reindex(pd.date_range(FIRST_DAY, LAST_DAY), fill_value=0)
+
+
+# ---------------------------------------------------------------- periods
+def get_periods(start, end) -> dict | None:
+    """Review period from the date picker; comparison = same number of days right before it."""
+    if not start or not end:
+        return None
+    r0, r1 = date.fromisoformat(str(start)[:10]), date.fromisoformat(str(end)[:10])
+    if r1 < r0:
+        r0, r1 = r1, r0
+    days = (r1 - r0).days + 1
+    c1 = r0 - timedelta(days=1)
+    c0 = c1 - timedelta(days=days - 1)
+    return {
+        "r0": r0, "r1": r1, "c0": c0, "c1": c1, "days": days,
+        "has_comparison": c0 >= FIRST_DAY,
+        # SQL parameters: review start (for the CASE), comparison start, day after review end
+        "sql": (r0.isoformat(), c0.isoformat(), (r1 + timedelta(days=1)).isoformat()),
+        "review_label": fmt_range(r0, r1),
+        "comparison_label": fmt_range(c0, c1),
+    }
+
+
+def fmt_range(a: date, b: date) -> str:
+    if a == b:
+        return f"{a.day} {a:%b}"
+    if (a.year, a.month) == (b.year, b.month):
+        return f"{a.day}–{b.day} {b:%b}"
+    return f"{a.day} {a:%b} – {b.day} {b:%b}"
+
+
+PERIOD_SQL = "CASE WHEN b.bet_time >= ? THEN 'review' ELSE 'comparison' END AS period"
+WHERE_SQL = "WHERE b.bet_time >= ? AND b.bet_time < ?"
+
+
+def compare(df: pd.DataFrame, keys: list[str], orders: list[list[str]]) -> pd.DataFrame:
+    """(keys, period, value) rows -> one row per key with comparison, review, change, pct."""
+    t = df.pivot_table(index=keys, columns="period", values="value", aggfunc="sum", fill_value=0)
+    t = t.reindex(columns=["comparison", "review"], fill_value=0)
+    full = pd.MultiIndex.from_product(orders, names=keys) if len(keys) > 1 else pd.Index(orders[0], name=keys[0])
+    t = t.reindex(full, fill_value=0).reset_index()
+    t["change"] = t["review"] - t["comparison"]
+    t["pct"] = t["change"] / t["comparison"].where(t["comparison"] > 0) * 100
+    return t
+
+
+def tier_channel_change(p: dict, vip_selected=None) -> pd.DataFrame:
+    """Revenue per VIP tier x channel, comparison vs review."""
+    where, vparams = vip_filter_sql(vip_selected)
+    df = run_sql(f"""
+        SELECT v.tier_name AS tier, c.channel_name AS channel, {PERIOD_SQL},
+               SUM(b.wager - b.payout) AS value
+        FROM bets b
+        JOIN players   p ON p.player_id   = b.player_id
+        JOIN vip_tiers v ON v.vip_tier_id = p.vip_tier_id
+        JOIN channels  c ON c.channel_id  = b.channel_id
+        {WHERE_SQL}{where}
+        GROUP BY v.vip_tier_id, c.channel_id, period""", p["sql"] + vparams)
+    return compare(df, ["tier", "channel"], [TIER_NAMES, CHANNEL_NAMES])
+
+
+# ---------------------------------------------------------------- formatting helpers
+def num(v) -> str:
+    return "–" if v is None or pd.isna(v) else f"{v:,.0f}"
+
+
+def signed_k(v) -> str:
+    """-14,021 -> −14.0k ; 38 -> +38"""
+    if v is None or pd.isna(v):
+        return "–"
+    sign = "+" if v > 0 else "−" if v < 0 else ""
+    a = abs(v)
+    return f"{sign}{a / 1000:.1f}k" if a >= 1000 else f"{sign}{a:.0f}"
+
+
+def pct_text(p) -> str:
+    if p is None or pd.isna(p):
+        return "new"
+    return f"{'▲' if p > 0 else '▼' if p < 0 else '■'} {abs(p):.1f}%"
+
+
+def base_layout(fig: go.Figure, height: int, legend: bool = False) -> go.Figure:
+    fig.update_layout(
+        template="none", height=height, showlegend=legend,
+        margin=dict(l=60, r=24, t=48, b=44),
+        font=dict(family=FONT, size=13, color=INK),
+        paper_bgcolor="white", plot_bgcolor="white",
+        hoverlabel=dict(bgcolor="white", bordercolor=AXIS, font=dict(family=FONT, size=13, color=INK)),
+    )
+    fig.update_xaxes(showgrid=False, linecolor=AXIS, ticks="outside", tickcolor=AXIS,
+                     tickfont=dict(color=INK_2), zeroline=False)
+    fig.update_yaxes(gridcolor=GRID, linecolor=AXIS, tickfont=dict(color=INK_2), zeroline=False)
+    return fig
+
+
+def empty_fig(message: str, height: int) -> go.Figure:
+    fig = base_layout(go.Figure(), height)
+    fig.update_xaxes(visible=False)
+    fig.update_yaxes(visible=False)
+    fig.add_annotation(text=message, x=0.5, y=0.5, xref="paper", yref="paper",
+                       showarrow=False, font=dict(size=15, color=INK_2))
+    return fig
+
+
+def add_period_strips(fig: go.Figure, p: dict, narrow: bool = False) -> None:
+    """Two thin bars above the plot that name the comparison and review periods.
+    narrow=True (long time axis): the comparison label sits left of its bar so the two labels never touch."""
+    half = pd.Timedelta(hours=12)
+    r0, r1, c0, c1 = (pd.Timestamp(p[k]) for k in ("r0", "r1", "c0", "c1"))
+    strips = [(r0, r1, BLUE, "Review", p["review_label"])]
+    if p["has_comparison"]:
+        strips.insert(0, (c0, c1, COMP_GRAY, "Comparison", p["comparison_label"]))
+    for x0, x1, color, label, dates in strips:
+        fig.add_shape(type="rect", xref="x", yref="paper", x0=x0 - half, x1=x1 + half,
+                      y0=1.015, y1=1.045, fillcolor=color, line_width=0)
+        left_label = narrow and label == "Comparison"
+        # Name + dates on each bar; on a long time axis the bars are short, so the text takes two lines
+        text = f"<b>{label}</b><br>{dates}" if narrow else f"<b>{label}</b> · {dates}"
+        fig.add_annotation(x=(x0 - half) if left_label else x0 + (x1 - x0) / 2,
+                           y=1.03 if left_label else 1.05, xref="x", yref="paper",
+                           xanchor="right" if left_label else "center", yanchor="middle" if left_label else "bottom",
+                           xshift=-6 if left_label else 0, showarrow=False, text=text, align="right" if left_label else "center",
+                           font=dict(size=12, color=BLUE if label == "Review" else INK_2))
+
+
+def table(df: pd.DataFrame, columns: dict[str, str]) -> html.Table:
+    """Plain table twin of a chart (same numbers, no hovering needed)."""
+    head = html.Thead(html.Tr([html.Th(label) for label in columns.values()]))
+    rows = []
+    for _, r in df.iterrows():
+        cells = []
+        for col in columns:
+            v = r[col]
+            if col == "pct":
+                v = pct_text(v)
+            elif col == "change":
+                v = f"{v:+,.0f}"
+            elif isinstance(v, pd.Timestamp):
+                v = f"{v:%a %d %b}"
+            elif isinstance(v, (int, float, np.integer, np.floating)):
+                v = num(v)
+            cells.append(html.Td(v))
+        rows.append(html.Tr(cells))
+    return html.Table([head, html.Tbody(rows)], className="num-table")
+
+
+# ---------------------------------------------------------------- page layout
+DEFAULT_END = LAST_DAY - timedelta(days=(LAST_DAY.weekday() + 1) % 7)  # last Sunday in the data
+DEFAULT_START = DEFAULT_END - timedelta(days=13)  # two full Monday-to-Sunday weeks
+
+
+def card(title, sub_id, graph_id, table_id, info=None, note=None):
+    return html.Section(className="card", children=[
+        html.H2(title),
+        html.P(id=sub_id, className="sub"),
+        dcc.Graph(id=graph_id, config={"displaylogo": False,
+                                       "modeBarButtonsToRemove": ["lasso2d", "select2d", "autoScale2d"]}),
+        html.P(note, className="note") if note else None,
+        html.Div(className="links", children=[
+            html.Details([html.Summary("About this chart"), html.P(info)]) if info else None,
+            html.Details([html.Summary("Show the numbers"), html.Div(id=table_id)]),
+        ]),
+    ])
+
+
+app = Dash(__name__, title="Revenue review · Fishing operations")
+server = app.server  # for gunicorn on Render
+
+app.layout = html.Div(className="page", children=[
+    html.Header(className="top", children=[
+        html.Div(className="top-row", children=[
+            html.Div([
+                html.Div("FISHING OPERATIONS · TEAM 01", className="eyebrow"),
+                html.H1("Revenue review"),
+                html.P("Why did revenue change, and which VIP tier and channel should we look at first?",
+                       className="question"),
+            ]),
+            html.Details(className="start", children=[
+                html.Summary("Start here ▾"),
+                html.Ol([
+                    html.Li("Pick the review period; it is compared with the same number of days right before it."),
+                    html.Li("Read the three numbers, then the daily revenue: when did it change?"),
+                    html.Li("Revenue by VIP and bets by channel: which group changed most?"),
+                    html.Li("The VIP × channel grid shows where revenue was lost. "
+                            "Click a VIP bar or grid row to focus on that tier."),
+                ]),
+            ]),
+        ]),
+        html.P(id="headline", className="headline"),
+    ]),
+
+    # One filter row above everything it controls
+    html.Div(className="controls", children=[
+        html.Div(className="control-block", children=[
+            html.Div(className="control-head", children=[
+                html.Span("Review period", className="control-label"),
+                html.Span(id="review-days", className="badge"),
+            ]),
+            html.Div(className="picker-row", children=[
+                dcc.DatePickerRange(
+                    id="review-range", min_date_allowed=FIRST_DAY, max_date_allowed=LAST_DAY,
+                    start_date=DEFAULT_START, end_date=DEFAULT_END, display_format="YYYY/MM/DD",
+                    first_day_of_week=1, minimum_nights=0,
+                ),
+            ]),
+        ]),
+        html.Div(className="control-block", children=[
+            html.Div(className="control-head", children=[
+                html.Span("Compared with", className="control-label"),
+                html.Span("Auto · same length", className="badge"),
+            ]),
+            html.Div(id="compare-text", className="compare-box"),
+        ]),
+        html.Div(className="control-block", children=[
+            html.Div(className="control-head", children=[html.Span("VIP segments", className="control-label")]),
+            html.Div(className="vip-row", children=[
+                html.Button("All", id="vip-all", n_clicks=0, className="preset"),
+                dcc.Checklist(id="vip-filter", options=TIER_NAMES, value=TIER_NAMES, inline=True,
+                              className="vip-pills"),
+            ]),
+        ]),
+    ]),
+
+    html.Div(id="kpi-row", className="kpi-row"),
+
+    # View 1 - daily revenue (was "weekly revenue")
+    card("Daily revenue", "trend-sub", "trend-graph", "trend-table",
+         info="One point per day, so a selected period never has to wait for a full week. "
+              f"The chart starts {USUAL_WEEKS} weeks before the comparison period; double-click it to see every day "
+              f"since {FIRST_DAY.day} {FIRST_DAY:%b}. The gray band is the usual range: the middle 80% of daily revenue "
+              f"(10th to 90th percentile) in those {USUAL_WEEKS} weeks, and the dotted line is its average. "
+              "Blue is the review period; the bars above the chart mark the comparison and review periods. "
+              "The y-axis starts near the data, not at zero, so changes are easy to see."),
+
+    html.Div(className="two-col", children=[
+        # View 2 - revenue by VIP tier
+        card("Revenue by VIP", "vip-sub", "vip-graph", "vip-table",
+             info="Gray bars: comparison period. Blue bars: review period. The percentage is the change "
+                  "(red ▼ = down, green ▲ = up). Click a bar to focus on that VIP tier; click others to add them."),
+        # View 3 - daily bets by channel
+        card("Daily bets by channel", "chan-sub", "chan-graph", "chan-table",
+             info="Number of bets per day in each channel, comparison period then review period. "
+                  "Red = the channel with the biggest drop, green = the biggest rise, gray = the rest. "
+                  "The dotted line marks the Festival launch."),
+    ]),
+
+    # View 4 - drill-down
+    card("Revenue change by VIP and channel", "heat-sub", "heat-graph", "heat-table",
+         note="Festival opened on 15 Nov, so it has little or no comparison data: its cells are mostly new revenue.",
+         info="Each cell is review-period revenue minus comparison-period revenue, in credits. "
+              "Red = loss, green = gain, gray = little change. The outlined cell is the biggest loss. "
+              "Click a row to focus on that VIP tier."),
+
+    html.Details(className="glossary card", children=[
+        html.Summary("Glossary and colours"),
+        html.Dl([
+            html.Dt("Revenue"), html.Dd("Credits wagered minus credits paid out to players: what the game keeps."),
+            html.Dt("Wagering"), html.Dd("Total credits players bet."),
+            html.Dt("Active players"), html.Dd("Each player who bet at least once in the period counts once."),
+            html.Dt("Number of bets"), html.Dd("Each bet counts once, whatever its size."),
+            html.Dt("VIP tier"), html.Dd("Player level, from VIP0 (lowest) to VIP4 (highest-spending players)."),
+            html.Dt("Main"), html.Dd("Regular game rooms, open all year."),
+            html.Dt("Event"), html.Dd("Limited-time event rooms (summer, autumn and Halloween events)."),
+            html.Dt("Premium"), html.Dd("High-stake rooms for VIP players."),
+            html.Dt("Practice"), html.Dd("Low-stake rooms for learning the game."),
+            html.Dt("Festival"), html.Dd("Festival event rooms from 15 Nov 2026, with a high payback rate: "
+                                         "players get back about 99% of what they bet."),
+            html.Dt("Usual range"), html.Dd(f"The middle 80% of daily revenue in the {USUAL_WEEKS} weeks before "
+                                           "the comparison period."),
+            html.Dt("Review / comparison period"), html.Dd(
+                "Any start and end date you pick, and the same number of days right before them. The default is the last "
+                "two full weeks (Monday to Sunday), so both periods have the same weekdays and weekends."),
+            html.Dt("Colours"), html.Dd("Blue = review period. Light gray = comparison period. Red = decrease. "
+                                        "Green = increase. Arrows (▲ ▼) always show the direction too."),
+        ]),
+    ]),
+    html.Footer(f"Synthetic data · {FIRST_DAY.day} {FIRST_DAY:%b} – {LAST_DAY.day} {LAST_DAY:%b %Y} · "
+                "Revenue in game credits · created with generate_db.py"),
+])
+
+
+# ---------------------------------------------------------------- callbacks: filters
+@app.callback(
+    Output("vip-filter", "value"),
+    Input("vip-all", "n_clicks"), Input("vip-graph", "clickData"), Input("heat-graph", "clickData"),
+    State("vip-filter", "value"),
+    prevent_initial_call=True,
+)
+def toggle_vip(_all, vip_click, heat_click, current):
+    """'All' resets; clicking a VIP bar or grid row focuses on / adds / removes that tier."""
+    if ctx.triggered_id == "vip-all":
+        return TIER_NAMES
+    click = vip_click if ctx.triggered_id == "vip-graph" else heat_click
+    if not click:
+        return no_update
+    point = click["points"][0]
+    tier = point.get("x") if ctx.triggered_id == "vip-graph" else point.get("y")
+    if tier not in TIER_ID:
+        return no_update
+    current = list(current or [])
+    if set(current) == set(TIER_NAMES):
+        chosen = [tier]                                  # from "all": focus on the clicked tier
+    elif tier in current:
+        chosen = [t for t in current if t != tier] or TIER_NAMES
+    else:
+        chosen = current + [tier]
+    return [t for t in TIER_NAMES if t in chosen]
+
+
+# ---------------------------------------------------------------- callbacks: headline + KPI row
+@app.callback(
+    Output("review-days", "children"), Output("compare-text", "children"),
+    Output("headline", "children"), Output("kpi-row", "children"),
+    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
+)
+def update_header(start, end, vip):
+    p = get_periods(start, end)
+    if p is None:
+        return "", "Pick a start and an end date.", "", []
+    days_badge = f"{p['days']} day{'s' if p['days'] > 1 else ''}"
+    if p["has_comparison"]:
+        compare_text = [html.B(f"{p['c0']:%Y/%m/%d}  →  {p['c1']:%Y/%m/%d}")]
+    else:
+        compare_text = f"No comparison: the data starts on {FIRST_DAY.day} {FIRST_DAY:%b}."
+
+    where, vparams = vip_filter_sql(vip)
+    tot = run_sql(f"""
+        SELECT {PERIOD_SQL},
+               SUM(b.wager - b.payout)     AS revenue,
+               COUNT(DISTINCT b.player_id) AS players,
+               COUNT(*)                    AS bets
+        FROM bets b
+        JOIN players p ON p.player_id = b.player_id
+        {WHERE_SQL}{where}
+        GROUP BY period""", p["sql"] + vparams).set_index("period")
+
+    def get(period, col):
+        return float(tot.at[period, col]) if period in tot.index else 0.0
+
+    # Headline: overall change + the single biggest loss (VIP x channel)
+    headline = ""
+    rev_now, rev_before = get("review", "revenue"), get("comparison", "revenue")
+    if p["has_comparison"] and rev_before:
+        change = (rev_now - rev_before) / rev_before * 100
+        cells = tier_channel_change(p, vip)
+        worst = cells.loc[cells["change"].idxmin()]
+        headline = [f"Revenue {'fell' if change < 0 else 'rose'} {abs(change):.1f}% in {p['review_label']} "
+                    f"compared with {p['comparison_label']}. "]
+        if worst["change"] < 0:
+            headline.append(html.Span(f"Biggest drop: {worst['tier']} in {worst['channel']} "
+                                      f"({signed_k(worst['change'])} credits).", className="headline-key"))
+
+    daily = daily_series(tuple(vip or TIER_NAMES))
+    window = daily.loc[pd.Timestamp(p["c0"] if p["has_comparison"] else p["r0"]):pd.Timestamp(p["r1"])]
+    def change_of(key):
+        now = get("review", key)
+        before = get("comparison", key) if p["has_comparison"] else 0
+        return now, before, ((now - before) / before * 100 if before else None)
+
+    def delta_pill(pct, before, long=True):
+        if pct is None:
+            return [html.Span("No comparison data", className="delta-base")]
+        tone = "flat" if abs(pct) < 0.05 else "down" if pct < 0 else "up"
+        base = f" vs {num(before)} in {p['comparison_label']}" if long else f" vs {num(before)}"
+        return [html.Span(pct_text(pct), className=f"delta {tone}"), html.Span(base, className="delta-base")]
+
+    review_start = pd.Timestamp(p["r0"])
+    # Main card: revenue, the measure the decision is about
+    r_now, r_before, r_pct = change_of("revenue")
+    main_card = html.Div(className="kpi main", children=[
+        html.Div([
+            html.Div(MAIN_LABEL, className="kpi-label"),
+            html.Div([html.Span(num(r_now), className="kpi-value"), html.Span(" credits", className="kpi-unit")]),
+            html.Div(delta_pill(r_pct, r_before), className="kpi-delta"),
+        ]),
+        dcc.Graph(figure=sparkline(window["revenue"], review_start, True), className="spark",
+                  config={"staticPlot": True}),
+    ])
+    # Context card: related measures, kept small and gray, with one plain sentence on what they mean
+    rows, pcts = [], {}
+    for key, label, unit in CONTEXT_MEASURES:
+        now, before, pct = change_of(key)
+        pcts[key] = pct
+        rows.append(html.Div(className="ctx-row", children=[
+            html.Div([
+                html.Div(label, className="kpi-label"),
+                html.Div([html.Span(num(now), className="ctx-value"), html.Span(f" {unit}", className="kpi-unit")]),
+                html.Div(delta_pill(pct, before, long=False), className="kpi-delta"),
+            ]),
+            dcc.Graph(figure=sparkline(window[key], review_start, False, width=96, height=36), className="spark small",
+                      config={"staticPlot": True}),
+        ]))
+    context_card = html.Div(className="kpi context", children=[
+        html.Div("For context", className="ctx-title"),
+        html.Div(rows, className="ctx-rows"),
+        html.P(context_note(pcts, r_pct), className="ctx-note"),
+    ])
+    return days_badge, compare_text, headline, [main_card, context_card]
+
+
+MAIN_LABEL = "Revenue"
+CONTEXT_MEASURES = [("players", "Active players", "players"), ("bets", "Number of bets", "bets")]
+
+
+def context_note(pcts: dict, revenue_pct) -> str:
+    """One plain sentence that says how players and bets relate to the revenue change."""
+    players, bets = pcts.get("players"), pcts.get("bets")
+    if players is None or bets is None or revenue_pct is None:
+        return ""
+    if abs(players) < 5 and abs(bets) < 5:
+        if abs(revenue_pct) < 5:
+            return "Players, bets and revenue all stayed about the same."
+        return "Players and bets barely changed, so the revenue change is not about fewer players."
+    if players <= -5:
+        return f"There are fewer active players ({players:+.1f}%), which explains part of the revenue change."
+    if players >= 5 and revenue_pct < 0:
+        return f"There are more active players ({players:+.1f}%), yet revenue fell: each player brings in less."
+    return f"Active players {players:+.1f}% and bets {bets:+.1f}% compared with the comparison period."
+
+
+def sparkline(s: pd.Series, review_start: pd.Timestamp, main: bool = True,
+              width: int = 120, height: int = 44) -> go.Figure:
+    """Tiny daily line: gray for the comparison period, blue (revenue) or dark gray (the rest) for the review period."""
+    fig = go.Figure()
+    before, after = s[s.index < review_start], s[s.index >= review_start]
+    if not before.empty:
+        joined = pd.concat([before, after.iloc[:1]])
+        fig.add_trace(go.Scatter(x=joined.index, y=joined.values, mode="lines", line=dict(color=LINE_GRAY, width=2)))
+    fig.add_trace(go.Scatter(x=after.index, y=after.values, mode="lines",
+                             line=dict(color=BLUE if main else "#7d7d7d", width=2)))
+    fig.update_layout(template="none", height=height, width=width, margin=dict(l=2, r=2, t=3, b=3),
+                      showlegend=False, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
+    fig.update_xaxes(visible=False)
+    fig.update_yaxes(visible=False)
+    return fig
+
+
+# ---------------------------------------------------------------- View 1: daily revenue
+@app.callback(
+    Output("trend-graph", "figure"), Output("trend-sub", "children"), Output("trend-table", "children"),
+    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
+)
+def update_trend(start, end, vip):
+    height = 270
+    p = get_periods(start, end)
+    if p is None:
+        return empty_fig("Pick a review period", height), "", None
+    s = daily_series(tuple(vip or TIER_NAMES))["revenue"]
+    r0, r1, c0 = (pd.Timestamp(p[k]) for k in ("r0", "r1", "c0"))
+    review = s.loc[r0:r1]
+    usual_from = max(pd.Timestamp(FIRST_DAY), c0 - pd.Timedelta(weeks=USUAL_WEEKS))
+    history = s[(s.index >= usual_from) & (s.index < c0)]
+
+    fig = go.Figure()
+    half = pd.Timedelta(hours=12)
+    fig.add_vrect(x0=r0 - half, x1=r1 + half, fillcolor=BLUE, opacity=0.08, line_width=0, layer="below")
+    subtitle = f"Review period {p['review_label']}: {num(review.mean())} credits a day on average."
+    if len(history) >= 14:
+        lo, hi, avg = history.quantile(0.10), history.quantile(0.90), history.mean()
+        fig.add_shape(type="rect", xref="x", yref="y", x0=usual_from - half, x1=c0 - half, y0=lo, y1=hi,
+                      fillcolor="#000000", opacity=0.07, line_width=0, layer="below")
+        fig.add_shape(type="line", xref="x", yref="y", x0=usual_from - half, x1=r1 + half, y0=avg, y1=avg,
+                      line=dict(color=INK_2, width=1.5, dash="dot"))
+        fig.add_annotation(x=usual_from, y=hi, xanchor="left", yanchor="bottom", showarrow=False,
+                           text="Usual range", bgcolor="rgba(255,255,255,0.85)", font=dict(size=11, color=INK_2))
+        change = (review.mean() - avg) / avg * 100 if avg else 0
+        fig.add_annotation(x=r0 + (r1 - r0) / 2, y=review.min(), yanchor="top", yshift=-6, showarrow=False,
+                           text=f"<b>{pct_text(change)}</b> vs usual",
+                           font=dict(size=12, color=RED if change < 0 else GREEN_TEXT))
+        subtitle += (f" That is {abs(change):.0f}% {'below' if change < 0 else 'above'} "
+                     f"the usual average of {num(avg)}.")
+    # Whole history in gray, review days in blue
+    fig.add_trace(go.Scatter(x=s.index, y=s.values, mode="lines", line=dict(color=LINE_GRAY, width=1.5),
+                             customdata=[f"{d:%a %d %b}" for d in s.index],
+                             hovertemplate="<b>%{y:,.0f}</b> credits<br>%{customdata}<extra></extra>"))
+    fig.add_trace(go.Scatter(x=review.index, y=review.values, mode="lines+markers",
+                             line=dict(color=BLUE, width=2.5),
+                             marker=dict(size=8, color=BLUE, line=dict(color="white", width=2)),
+                             hoverinfo="skip"))
+    add_period_strips(fig, p, narrow=True)
+    base_layout(fig, height)
+    fig.update_layout(hovermode="x", margin=dict(t=58, b=36))
+    shown = s[(s.index >= usual_from) & (s.index <= r1)]  # what is on screen at first
+    span = max(shown.max() - shown.min(), 1)
+    fig.update_xaxes(range=[usual_from - pd.Timedelta(days=1), r1 + pd.Timedelta(days=1)], tickformat="%d %b",
+                     showspikes=True, spikemode="across", spikethickness=1, spikecolor=AXIS, spikedash="solid")
+    fig.update_yaxes(range=[shown.min() - span * 0.25, shown.max() + span * 0.10], tickformat="~s",
+                     title=dict(text="Revenue per day", font=dict(color=INK_2)))
+
+    lo_day = c0 if p["has_comparison"] else r0
+    tbl = s.loc[lo_day:r1].rename("revenue").rename_axis("day").reset_index()
+    tbl["period"] = np.where(tbl["day"] >= r0, "Review", "Comparison")
+    return fig, subtitle, table(tbl, {"day": "Date", "period": "Period", "revenue": "Revenue (credits)"})
+
+
+# ---------------------------------------------------------------- View 2: revenue by VIP
+@app.callback(
+    Output("vip-graph", "figure"), Output("vip-sub", "children"), Output("vip-table", "children"),
+    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
+)
+def update_vip(start, end, vip):
+    height = 320
+    p = get_periods(start, end)
+    if p is None or not p["has_comparison"]:
+        return empty_fig("Needs a comparison period", height), "", None
+    df = run_sql(f"""
+        SELECT v.tier_name AS tier, {PERIOD_SQL}, SUM(b.wager - b.payout) AS value
+        FROM bets b
+        JOIN players   p ON p.player_id   = b.player_id
+        JOIN vip_tiers v ON v.vip_tier_id = p.vip_tier_id
+        {WHERE_SQL}
+        GROUP BY v.vip_tier_id, period""", p["sql"])
+    t = compare(df, ["tier"], [TIER_NAMES])
+    selected = set(vip or TIER_NAMES)
+    opacity = [1.0 if tier in selected else 0.3 for tier in t["tier"]]
+    worst = t.loc[t["change"].idxmin()] if t["change"].min() < 0 else None
+
+    fig = go.Figure()
+    fig.add_trace(go.Bar(x=t["tier"], y=t["comparison"], name=f"Comparison ({p['comparison_label']})",
+                         marker=dict(color=COMP_GRAY, opacity=opacity),
+                         hovertemplate="<b>%{y:,.0f}</b> credits<br>%{x} · " + p["comparison_label"] + "<extra></extra>"))
+    fig.add_trace(go.Bar(x=t["tier"], y=t["review"], name=f"Review ({p['review_label']})",
+                         marker=dict(color=BLUE, opacity=opacity),
+                         customdata=np.stack([t["change"], t["pct"].fillna(0)], axis=1),
+                         hovertemplate=("<b>%{y:,.0f}</b> credits<br>%{x} · " + p["review_label"]
+                                        + "<br>%{customdata[0]:+,.0f} (%{customdata[1]:+.1f}%)<extra></extra>")))
+    top = max(t["comparison"].max(), t["review"].max(), 1)
+    for _, r in t.iterrows():
+        fig.add_annotation(x=r["tier"], y=max(r["comparison"], r["review"]), yanchor="bottom", yshift=4,
+                           showarrow=False, text=f"<b>{pct_text(r['pct'])}</b>",
+                           font=dict(size=12, color=RED if r["change"] < 0 else GREEN_TEXT))
+    if worst is not None:
+        i = TIER_NAMES.index(worst["tier"])
+        fig.add_shape(type="rect", xref="x", yref="paper", x0=i - 0.48, x1=i + 0.48, y0=0, y1=1,
+                      fillcolor=RED, opacity=0.07, line_width=0, layer="below")
+        fig.add_annotation(x=worst["tier"], y=1.0, yref="paper", yanchor="bottom", showarrow=False,
+                           text="Biggest drop", font=dict(size=12, color=RED))
+    base_layout(fig, height, legend=True)
+    fig.update_layout(barmode="group", bargap=0.3, bargroupgap=0.08, hovermode="closest", clickmode="event",
+                      legend=dict(orientation="h", x=0, y=-0.14, xanchor="left", yanchor="top"),
+                      margin=dict(t=36, b=70))
+    fig.update_yaxes(range=[0, top * 1.18], tickformat="~s",
+                     title=dict(text="Revenue (credits)", font=dict(color=INK_2)))
+    subtitle = (f"{worst['tier']} lost the most: {signed_k(worst['change'])} credits ({pct_text(worst['pct'])})."
+                if worst is not None else "No VIP tier lost revenue.")
+    return fig, subtitle, table(t, {"tier": "VIP tier", "comparison": p["comparison_label"],
+                                    "review": p["review_label"], "change": "Change", "pct": "Change %"})
+
+
+# ---------------------------------------------------------------- View 3: daily bets by channel
+@app.callback(
+    Output("chan-graph", "figure"), Output("chan-sub", "children"), Output("chan-table", "children"),
+    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
+)
+def update_channels(start, end, vip):
+    height = 320
+    p = get_periods(start, end)
+    if p is None or not p["has_comparison"]:
+        return empty_fig("Needs a comparison period", height), "", None
+    where, vparams = vip_filter_sql(vip)
+    df = run_sql(f"""
+        SELECT DATE(b.bet_time) AS day, c.channel_name AS channel, COUNT(*) AS value
+        FROM bets b
+        JOIN players  p ON p.player_id  = b.player_id
+        JOIN channels c ON c.channel_id = b.channel_id
+        WHERE b.bet_time >= ? AND b.bet_time < ?{where}
+        GROUP BY day, c.channel_id""", p["sql"][1:] + vparams)
+    if df.empty:
+        return empty_fig("No bets in these periods", height), "", None
+    df["day"] = pd.to_datetime(df["day"])
+    days = pd.date_range(p["c0"], p["r1"])
+    wide = df.pivot_table(index="day", columns="channel", values="value", aggfunc="sum").reindex(
+        index=days, columns=CHANNEL_NAMES)
+    for ch in CHANNEL_NAMES:  # before launch: gap (no data); after launch: 0 if no bets that day
+        open_days = wide.index >= LAUNCH[ch]
+        wide.loc[open_days, ch] = wide.loc[open_days, ch].fillna(0)
+    # Average bets per day in each period (days before a channel opened count as 0 bets)
+    r0 = pd.Timestamp(p["r0"])
+    filled = wide.fillna(0)
+    t = pd.DataFrame({"channel": CHANNEL_NAMES,
+                      "comparison": [filled.loc[filled.index < r0, ch].mean() for ch in CHANNEL_NAMES],
+                      "review": [filled.loc[filled.index >= r0, ch].mean() for ch in CHANNEL_NAMES]})
+    t["change"] = t["review"] - t["comparison"]
+    t["pct"] = t["change"] / t["comparison"].where(t["comparison"] > 0) * 100
+    drop_ch = t.loc[t["change"].idxmin(), "channel"] if t["change"].min() < 0 else None
+    rise_ch = t.loc[t["change"].idxmax(), "channel"] if t["change"].max() > 0 else None
+
+    fig = go.Figure()
+    order = [ch for ch in CHANNEL_NAMES if ch not in (drop_ch, rise_ch)] + [c for c in (rise_ch, drop_ch) if c]
+    for ch in order:  # highlighted lines drawn last, on top
+        key = ch in (drop_ch, rise_ch)
+        color = RED if ch == drop_ch else GREEN if ch == rise_ch else LINE_GRAY
+        fig.add_trace(go.Scatter(x=wide.index, y=wide[ch], mode="lines", name=ch,
+                                 line=dict(color=color, width=3 if key else 1.5),
+                                 hovertemplate=f"{ch}: <b>%{{y:,.0f}}</b> bets<extra></extra>"))
+    # Name each line at its right end, nudged apart so names never overlap
+    ends = {ch: wide[ch].dropna().iloc[-1] for ch in CHANNEL_NAMES if not wide[ch].dropna().empty}
+    gap = max(np.nanmax(wide.values), 1) * 0.07
+    placed: list[float] = []
+    for ch, y in sorted(ends.items(), key=lambda kv: kv[1]):
+        y_text = max([y] + [prev + gap for prev in placed[-1:]])
+        placed.append(y_text)
+        key = ch in (drop_ch, rise_ch)
+        fig.add_annotation(x=wide.index[-1], y=y_text, xanchor="left", xshift=8, showarrow=False,
+                           text=f"<b>{ch}</b>" if key else ch, font=dict(size=12, color=INK if key else INK_2))
+    if FESTIVAL_LAUNCH is not None and days[0] < FESTIVAL_LAUNCH <= days[-1]:
+        fig.add_vline(x=FESTIVAL_LAUNCH - pd.Timedelta(hours=12), line=dict(color=INK_2, width=1, dash="dot"))
+        fig.add_annotation(x=FESTIVAL_LAUNCH, y=0.98, yref="paper", xanchor="left", yanchor="top", showarrow=False,
+                           text="Festival launch", font=dict(size=11, color=INK_2))
+    add_period_strips(fig, p)
+    base_layout(fig, height)
+    fig.update_layout(hovermode="x unified", margin=dict(t=56, r=80))
+    fig.update_xaxes(tickformat="%d %b")
+    fig.update_yaxes(rangemode="tozero", title=dict(text="Bets per day", font=dict(color=INK_2)))
+    if drop_ch:
+        row = t.set_index("channel").loc[drop_ch]
+        subtitle = (f"{drop_ch} averaged {num(row['comparison'])} bets a day in {p['comparison_label']} "
+                    f"and {num(row['review'])} in {p['review_label']}.")
+        if rise_ch:
+            subtitle += f" {rise_ch} reached {num(t.set_index('channel').at[rise_ch, 'review'])} a day."
+    else:
+        subtitle = "No channel lost bets."
+    return fig, subtitle, table(t, {"channel": "Channel", "comparison": f"Bets/day {p['comparison_label']}",
+                                    "review": f"Bets/day {p['review_label']}", "change": "Change", "pct": "Change %"})
+
+
+# ---------------------------------------------------------------- View 4: VIP x channel drill-down
+@app.callback(
+    Output("heat-graph", "figure"), Output("heat-sub", "children"), Output("heat-table", "children"),
+    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
+)
+def update_heat(start, end, vip):
+    height = 320
+    p = get_periods(start, end)
+    if p is None or not p["has_comparison"]:
+        return empty_fig("Needs a comparison period", height), "", None
+    t = tier_channel_change(p)
+    rows = TIER_NAMES[::-1]  # VIP4 on top
+    z = t.pivot(index="tier", columns="channel", values="change").reindex(index=rows, columns=CHANNEL_NAMES)
+    cmp_ = t.pivot(index="tier", columns="channel", values="comparison").reindex(index=rows, columns=CHANNEL_NAMES)
+    rev = t.pivot(index="tier", columns="channel", values="review").reindex(index=rows, columns=CHANNEL_NAMES)
+    limit = max(abs(z.values.min()), abs(z.values.max()), 1)
+    fig = go.Figure(go.Heatmap(
+        z=z.values, x=CHANNEL_NAMES, y=rows, text=z.map(signed_k).values, texttemplate="%{text}",
+        textfont=dict(size=13, color=INK), colorscale=HEAT_SCALE, zmin=-limit, zmax=limit, zmid=0,
+        xgap=3, ygap=3, customdata=np.dstack([cmp_.values, rev.values]),
+        hovertemplate=("<b>%{text}</b> credits<br>%{y} · %{x}<br>" + p["comparison_label"]
+                       + ": %{customdata[0]:,.0f}<br>" + p["review_label"] + ": %{customdata[1]:,.0f}<extra></extra>"),
+        colorbar=dict(title=dict(text="Change (credits)", side="top"), tickformat="~s", len=0.85,
+                      thickness=12, outlinewidth=0),
+    ))
+    selected = set(vip or TIER_NAMES)
+    for yi, tier in enumerate(rows):  # fade VIP tiers that are not selected
+        if tier not in selected:
+            fig.add_shape(type="rect", x0=-0.5, x1=len(CHANNEL_NAMES) - 0.5, y0=yi - 0.5, y1=yi + 0.5,
+                          fillcolor="white", opacity=0.65, line_width=0)
+    worst = t.loc[t["change"].idxmin()]
+    if worst["change"] < 0:
+        xi, yi = CHANNEL_NAMES.index(worst["channel"]), rows.index(worst["tier"])
+        fig.add_shape(type="rect", x0=xi - 0.5, x1=xi + 0.5, y0=yi - 0.5, y1=yi + 0.5, line=dict(color=INK, width=3))
+    base_layout(fig, height)
+    fig.update_layout(margin=dict(l=70, t=16, b=44), clickmode="event")
+    fig.update_xaxes(linecolor="white", ticks="", tickfont=dict(color=INK, size=13))
+    fig.update_yaxes(showgrid=False, linecolor="white", tickfont=dict(color=INK, size=13))
+    subtitle = f"Credits vs {p['comparison_label']} (red = loss, green = gain)."
+    if worst["change"] < 0:
+        subtitle += f" Biggest loss: {worst['tier']} in {worst['channel']}, {signed_k(worst['change'])}."
+    out = t.sort_values("change")
+    return fig, subtitle, table(out, {"tier": "VIP tier", "channel": "Channel", "comparison": p["comparison_label"],
+                                      "review": p["review_label"], "change": "Change", "pct": "Change %"})
+
+
+if __name__ == "__main__":
+    app.run(debug=False, host="127.0.0.1", port=8050)

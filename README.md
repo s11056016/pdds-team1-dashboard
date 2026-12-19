@@ -1,0 +1,111 @@
+# Revenue review · Fishing operations (Team 01)
+
+An interactive Dash dashboard for an **operations team leader**.
+
+- **Question:** Why did gaming revenue change in the review period, and which VIP tier and channel should the team look at first?
+- **Decision:** which VIP tier and channel to investigate or strengthen.
+
+## Run it locally
+
+Requires Python 3.11 or newer.
+
+```bash
+pip install -r requirements.txt
+python app.py
+```
+
+Then open http://127.0.0.1:8050 in a browser.
+
+To rebuild the database (optional; the same seed gives the same data every time):
+
+```bash
+python generate_db.py
+```
+
+## Deploy on Render
+
+- Build command: `pip install -r requirements.txt`
+- Start command: `gunicorn app:server`
+- Environment variable: `PYTHON_VERSION` = `3.13.1` (or another 3.11+ version)
+
+`fishing_game.db` is read-only at run time, so it can be committed with the code.
+
+## Files
+
+| File | What it is |
+|---|---|
+| `app.py` | The dashboard: SQL queries, pandas processing, Plotly charts, Dash layout and callbacks |
+| `assets/style.css` | Page styles (Dash loads the `assets` folder automatically) |
+| `fishing_game.db` | SQLite database (synthetic data) |
+| `generate_db.py` | Script that creates `fishing_game.db` |
+| `requirements.txt` | Python packages |
+
+## Data
+
+Synthetic data, 4 Jun – 30 Nov 2026 (the same range as the team's Revenue review page), amounts in game credits.
+1,830 players, 146,351 bets.
+
+Tables (third normal form):
+
+| Table | Columns |
+|---|---|
+| `channels` | `channel_id` PK, `channel_name`, `launch_date`, `description` |
+| `vip_tiers` | `vip_tier_id` PK, `tier_name` |
+| `players` | `player_id` PK, `vip_tier_id` FK → `vip_tiers`, `join_date` |
+| `bets` | `bet_id` PK, `bet_time`, `player_id` FK → `players`, `channel_id` FK → `channels`, `wager`, `payout` |
+
+Every table has a single-column primary key and every other column depends only on that key.
+A player's VIP tier is stored in `players`, not in `bets` (no transitive dependency).
+Revenue (`wager - payout`) and the bet date are derived, so they are calculated in queries and in the views
+`v_bet_detail` and `v_daily_summary` instead of being stored.
+`channel_id` belongs to each bet because players bet in more than one channel.
+
+Designed pattern in the data (modelled on real game operations):
+- Until 14 Nov, daily revenue moves around 22,000 credits. Weekends, the summer holidays,
+  three in-game events in the Event channel (20–26 Jul, 14–20 Sep, 19–25 Oct) and the
+  Double Ten long weekend (9–11 Oct) make it go up and down.
+- The Festival channel opens on 15 Nov and pays back about 99% of wagers. Part of the Main bets,
+  above all from VIP3 and VIP4, move to Festival. Revenue drops to about 17,500 a day
+  (−15% for 16–29 Nov vs 2–15 Nov) while active players and bets stay about the same.
+
+## Views and where they are in `app.py`
+
+| View | Callback | Question it answers |
+|---|---|---|
+| KPI row + headline | `update_header` | Did revenue, active players and bets go up or down? |
+| Daily revenue | `update_trend` | When did revenue change, and is it outside the usual range? |
+| Revenue by VIP | `update_vip` | Which VIP tier changed most? |
+| Daily bets by channel | `update_channels` | Which channel lost or gained bets? |
+| Revenue change by VIP and channel | `update_heat` | Exactly where was revenue lost? |
+
+Shared controls (one bar above the charts that stays on screen while scrolling): review period with any
+start and end date (default: the last two full weeks, 16–29 Nov), an automatic comparison period of the same
+length shown with its dates, and VIP segments.
+Clicking a VIP bar or a grid row focuses the page on that VIP tier.
+
+## Changes made after the TA and instructor feedback
+
+- "Weekly revenue" became **daily revenue**, so a review period never has to end on a full week.
+  The chart opens on the 12 weeks used for the usual range plus both periods (double-click to see all dates),
+  and its y-axis starts near the data instead of at zero, so there is no empty space under the line.
+- The whole date range is shown and the **selected review period is highlighted** in blue.
+- The **comparison period is always the same length** as the review period and is labelled with its
+  real dates (for example "2–15 Nov"), not "previous".
+- Comparison and review are easy to tell apart: light gray vs blue, plus labelled bars above the time charts
+  instead of two similar background shades.
+- The **usual range** stays, with an "About this chart" explanation that opens only when clicked.
+- Default window: the last two full weeks (Monday to Sunday), so both periods have the same weekdays and weekends.
+- Page order: KPI row → daily trend → VIP and channel → VIP × channel drill-down. Each chart has a
+  one-line takeaway under its title.
+- Each chart highlights one key point: biggest VIP drop (red band), biggest channel drop (red) and rise (green)
+  with the rest in gray, and the biggest loss outlined in the grid.
+- Colours follow the common convention: **red = decrease, green = increase**, always with ▲ ▼ arrows.
+- Revenue is the main KPI. Active players and bets sit together in a smaller gray "For context" card with one
+  plain sentence on what they mean (for example, players and bets barely changed, so the drop is not about fewer players).
+- No AI-generated insight panel; the headline is calculated directly from the data.
+- Glossary for game terms (Main, Event, Premium, Practice, Festival, usual range) and a short "Start here" guide.
+- A compact page: a short header, a smaller KPI row and shorter charts.
+- Every chart names both periods with their dates (for example "Comparison · 2–15 Nov", "Review · 16–29 Nov").
+- A clean product-dashboard style: white cards, hairline borders, one accent colour; players and bets stay gray so
+  revenue stands out.
+- Every chart has a "Show the numbers" table.
