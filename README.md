@@ -93,6 +93,14 @@ length shown with its dates, VIP segments and channels.
 A bar under the filters always says what the page is focused on, with a **Show everything** button.
 The VIP and channel chips in the filter bar show the same focus and can be clicked directly.
 When the focus includes Festival, the daily mean and usual range only count days since it opened (15 Nov).
+In the VIP × channel grid, a black frame shows the focus (VIP rows, channel columns, or the cell you clicked);
+before anything is picked, it frames the biggest loss.
+
+**Speed.** The database is read once when the app starts (about 94k rows of day × player × channel), and every
+click only filters that table in memory with pandas. All charts are updated by **one** callback, so a click is one
+request to the server instead of seven. Figures are built without plotly's per-property checks. While an update is
+running, the charts dim and the focus bar says "Updating…". (Render's free plan still sleeps after 15 minutes
+without visitors; the first visit after that takes about a minute.)
 
 ## Changes made after the TA and instructor feedback
 

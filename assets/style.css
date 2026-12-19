@@ -216,3 +216,11 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 4px; }
 .top .headline { background: rgba(255, 255, 255, 0.10); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.14); max-width: 900px; }
 .top .start summary { color: #7fe3d4; }
 .top .start ol { color: #d6e2ee; background: rgba(13, 35, 64, 0.85); border-radius: 8px; padding: 8px 12px 8px 28px; }
+
+/* While the page is updating after a click (Dash shows ._dash-loading-callback), the charts dim a little
+   and the focus bar says "Updating…", so it is clear the click was received */
+body:has(._dash-loading-callback) .card .dash-graph,
+body:has(._dash-loading-callback) #kpi-row { opacity: 0.5; transition: opacity 0.12s; }
+body:has(._dash-loading-callback) .focus-bar::after {
+  content: "Updating…"; font-weight: 600; color: var(--blue); margin-left: auto;
+}

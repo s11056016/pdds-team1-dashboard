@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from dash import Dash, Input, Output, State, ctx, dcc, html, no_update
+from dash import Dash, Input, Output, State, ctx, dcc, html
 
 DB_PATH = Path(__file__).with_name("fishing_game.db")
 
@@ -79,31 +79,62 @@ FESTIVAL_LAUNCH = LAUNCH.get("Festival")
 CHANNEL_ID = dict(zip(channels()["channel_name"], channels()["channel_id"]))
 
 
-def vip_filter_sql(selected) -> tuple[str, tuple]:
-    """Extra WHERE text that keeps only the selected VIP tiers (needs players p in the query)."""
-    chosen = [t for t in (selected or []) if t in TIER_ID]
-    if not chosen or len(chosen) == len(TIER_ID):
-        return "", ()
-    return f" AND p.vip_tier_id IN ({','.join('?' * len(chosen))})", tuple(TIER_ID[t] for t in chosen)
+# ---------------------------------------------------------------- data in memory
+# The SQL runs once, when the app starts. Every click then only filters these small pandas tables,
+# which is much faster than querying the database again (important on Render's small free server).
+def load_facts() -> pd.DataFrame:
+    """One row per day x player x channel: revenue and number of bets (about 94k rows)."""
+    df = run_sql("""
+        SELECT DATE(b.bet_time)        AS day,
+               b.player_id,
+               v.tier_name             AS tier,
+               c.channel_name          AS channel,
+               SUM(b.wager - b.payout) AS revenue,
+               COUNT(*)                AS bets
+        FROM bets b
+        JOIN players   p ON p.player_id   = b.player_id
+        JOIN vip_tiers v ON v.vip_tier_id = p.vip_tier_id
+        JOIN channels  c ON c.channel_id  = b.channel_id
+        GROUP BY day, b.player_id, b.channel_id""")
+    df["day"] = pd.to_datetime(df["day"])
+    return df
 
 
-def channel_filter_sql(selected) -> tuple[str, tuple]:
-    """Extra WHERE text that keeps only the selected channels (needs bets b in the query)."""
-    chosen = [c for c in (selected or []) if c in CHANNEL_ID]
-    if not chosen or len(chosen) == len(CHANNEL_ID):
-        return "", ()
-    return f" AND b.channel_id IN ({','.join('?' * len(chosen))})", tuple(int(CHANNEL_ID[c]) for c in chosen)
-
-
-def focus_sql(vip, chans) -> tuple[str, tuple]:
-    """VIP filter and channel filter together."""
-    w1, p1 = vip_filter_sql(vip)
-    w2, p2 = channel_filter_sql(chans)
-    return w1 + w2, p1 + p2
+FACTS = load_facts()                                      # for counting distinct players
+CUBE = FACTS.groupby(["day", "tier", "channel"], as_index=False)[["revenue", "bets"]].sum()  # ~4.5k rows
 
 
 def is_all(selected, names) -> bool:
     return not selected or set(selected) >= set(names)
+
+
+def focus_rows(df: pd.DataFrame, vip=None, chans=None) -> pd.DataFrame:
+    """Keep only the rows of the selected VIP tiers and channels (None or everything = no filter)."""
+    keep = np.ones(len(df), dtype=bool)
+    if not is_all(vip, TIER_NAMES):
+        keep &= df["tier"].isin(list(vip)).to_numpy()
+    if not is_all(chans, CHANNEL_NAMES):
+        keep &= df["channel"].isin(list(chans)).to_numpy()
+    return df[keep]
+
+
+def in_periods(df: pd.DataFrame, p: dict) -> pd.DataFrame:
+    """Rows in the comparison + review periods, with a 'period' column."""
+    days = df["day"]
+    out = df[(days >= pd.Timestamp(p["c0"])) & (days <= pd.Timestamp(p["r1"]))].copy()
+    out["period"] = np.where(out["day"] >= pd.Timestamp(p["r0"]), "review", "comparison")
+    return out
+
+
+def runs(ix: list[int]) -> list[tuple[int, int]]:
+    """[0, 1, 3] -> [(0, 1), (3, 3)]: neighbouring rows or columns share one frame."""
+    out: list[tuple[int, int]] = []
+    for i in sorted(ix):
+        if out and i == out[-1][1] + 1:
+            out[-1] = (out[-1][0], i)
+        else:
+            out.append((i, i))
+    return out
 
 
 def focus_label(vip, chans) -> str:
@@ -119,19 +150,10 @@ def focus_label(vip, chans) -> str:
 @lru_cache(maxsize=64)
 def daily_series(vip_key: tuple, chan_key: tuple = ()) -> pd.DataFrame:
     """Daily revenue, bets and active players for the selected VIP tiers and channels, every day in the data."""
-    where, params = focus_sql(list(vip_key), list(chan_key))
-    df = run_sql(f"""
-        SELECT DATE(b.bet_time)            AS day,
-               SUM(b.wager - b.payout)     AS revenue,
-               COUNT(*)                    AS bets,
-               COUNT(DISTINCT b.player_id) AS players
-        FROM bets b
-        JOIN players p ON p.player_id = b.player_id
-        WHERE 1 = 1{where}
-        GROUP BY day
-        ORDER BY day""", params)
-    df["day"] = pd.to_datetime(df["day"])
-    return df.set_index("day").reindex(pd.date_range(FIRST_DAY, LAST_DAY), fill_value=0)
+    vip, chans = (vip_key or None), (chan_key or None)
+    sums = focus_rows(CUBE, vip, chans).groupby("day")[["revenue", "bets"]].sum()
+    players = focus_rows(FACTS, vip, chans).groupby("day")["player_id"].nunique().rename("players")
+    return sums.join(players, how="outer").reindex(pd.date_range(FIRST_DAY, LAST_DAY), fill_value=0).fillna(0)
 
 
 def first_open_day(chans) -> pd.Timestamp:
@@ -161,8 +183,6 @@ def get_periods(start, end) -> dict | None:
     return {
         "r0": r0, "r1": r1, "c0": c0, "c1": c1, "days": days,
         "has_comparison": c0 >= FIRST_DAY,
-        # SQL parameters: review start (for the CASE), comparison start, day after review end
-        "sql": (r0.isoformat(), c0.isoformat(), (r1 + timedelta(days=1)).isoformat()),
         "review_label": fmt_range(r0, r1),
         "comparison_label": fmt_range(c0, c1),
     }
@@ -176,8 +196,6 @@ def fmt_range(a: date, b: date) -> str:
     return f"{a.day} {a:%b} – {b.day} {b:%b}"
 
 
-PERIOD_SQL = "CASE WHEN b.bet_time >= ? THEN 'review' ELSE 'comparison' END AS period"
-WHERE_SQL = "WHERE b.bet_time >= ? AND b.bet_time < ?"
 
 
 def compare(df: pd.DataFrame, keys: list[str], orders: list[list[str]]) -> pd.DataFrame:
@@ -193,16 +211,8 @@ def compare(df: pd.DataFrame, keys: list[str], orders: list[list[str]]) -> pd.Da
 
 def tier_channel_change(p: dict, vip_selected=None, chan_selected=None) -> pd.DataFrame:
     """Revenue per VIP tier x channel, comparison vs review."""
-    where, vparams = focus_sql(vip_selected, chan_selected)
-    df = run_sql(f"""
-        SELECT v.tier_name AS tier, c.channel_name AS channel, {PERIOD_SQL},
-               SUM(b.wager - b.payout) AS value
-        FROM bets b
-        JOIN players   p ON p.player_id   = b.player_id
-        JOIN vip_tiers v ON v.vip_tier_id = p.vip_tier_id
-        JOIN channels  c ON c.channel_id  = b.channel_id
-        {WHERE_SQL}{where}
-        GROUP BY v.vip_tier_id, c.channel_id, period""", p["sql"] + vparams)
+    w = in_periods(focus_rows(CUBE, vip_selected, chan_selected), p)
+    df = w.groupby(["tier", "channel", "period"], as_index=False)["revenue"].sum().rename(columns={"revenue": "value"})
     return compare(df, ["tier", "channel"], [TIER_NAMES, CHANNEL_NAMES])
 
 
@@ -226,6 +236,11 @@ def pct_text(p) -> str:
     return f"{'▲' if p > 0 else '▼' if p < 0 else '■'} {abs(p):.1f}%"
 
 
+def new_fig(*traces) -> go.Figure:
+    """A figure built without plotly's per-property checks: same output, about 3x faster on a small server."""
+    return go.Figure(data=list(traces) or None, _validate=False)
+
+
 def base_layout(fig: go.Figure, height: int, legend: bool = False) -> go.Figure:
     fig.update_layout(
         template="none", height=height, showlegend=legend,
@@ -241,7 +256,7 @@ def base_layout(fig: go.Figure, height: int, legend: bool = False) -> go.Figure:
 
 
 def empty_fig(message: str, height: int) -> go.Figure:
-    fig = base_layout(go.Figure(), height)
+    fig = base_layout(new_fig(), height)
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False)
     fig.add_annotation(text=message, x=0.5, y=0.5, xref="paper", yref="paper",
@@ -388,6 +403,7 @@ app.layout = html.Div(className="page", children=[
         html.Button("Show everything", id="focus-clear", n_clicks=0, className="preset focus-clear"),
     ]),
 
+    dcc.Store(id="focus-store", data={"vip": TIER_NAMES, "chans": CHANNEL_NAMES}),
     html.Div(id="kpi-row", className="kpi-row"),
 
     # View 1 - daily revenue (was "weekly revenue")
@@ -421,8 +437,9 @@ app.layout = html.Div(className="page", children=[
     card("Revenue change by VIP and channel", "heat-sub", "heat-graph", "heat-table",
          note="Festival opened on 15 Nov, so it has little or no comparison data: its cells are mostly new revenue.",
          info="Each cell is review-period revenue minus comparison-period revenue, in credits. "
-              "Red = loss, green = gain, gray = little change. The outlined cell is the biggest loss. "
-              "Click a cell to focus the whole page on that VIP tier and channel; click it again to show everything.",
+              "Red = loss, green = gain, gray = little change. The black frame starts on the biggest loss. "
+              "Click a cell to focus the whole page on that VIP tier and channel; click it again to show everything. "
+              "When you pick VIP tiers or channels anywhere on the page, the frame moves to them.",
          clickable=True),
 
     html.Details(className="glossary card", children=[
@@ -456,7 +473,7 @@ app.layout = html.Div(className="page", children=[
 ])
 
 
-# ---------------------------------------------------------------- callbacks: filters
+# ---------------------------------------------------------------- linked filters
 def toggle(current, item, names):
     """From 'all': focus on the item. Otherwise add it, or remove it (back to all when none is left)."""
     current = list(current or [])
@@ -469,51 +486,50 @@ def toggle(current, item, names):
     return [x for x in names if x in chosen]
 
 
-@app.callback(
-    Output("vip-filter", "value"), Output("channel-filter", "value"),
-    Input("vip-all", "n_clicks"), Input("channel-all", "n_clicks"), Input("focus-clear", "n_clicks"),
-    Input("vip-graph", "clickData"), Input("chan-graph", "clickData"), Input("chan-graph", "clickAnnotationData"),
-    Input("heat-graph", "clickData"),
-    State("vip-filter", "value"), State("channel-filter", "value"),
-    prevent_initial_call=True,
-)
-def linked_filters(_vip_all, _chan_all, _clear, vip_click, chan_click, chan_label_click, heat_click, vip, chans):
+def chip_focus(new, before, names):
+    """A chip click. From 'All', clicking one chip (which unticks it) means 'only this one'."""
+    new = [x for x in names if x in (new or [])]
+    if is_all(before, names) and len(new) == len(names) - 1:
+        return [x for x in names if x not in new]
+    return new or list(names)
+
+
+def next_focus(trigger, prop_ids, vip, chans, vip_click, chan_click, chan_label_click, heat_click, before=None):
     """Every chart is linked: a click on one chart sets the focus that all the others use.
     VIP bar -> VIP tier; channel line or its name -> channel; grid cell -> that VIP tier and channel."""
-    trigger = ctx.triggered_id
+    vip, chans = list(vip or TIER_NAMES), list(chans or CHANNEL_NAMES)
     if trigger == "focus-clear":
         return TIER_NAMES, CHANNEL_NAMES
     if trigger == "vip-all":
-        return TIER_NAMES, no_update
+        return TIER_NAMES, chans
     if trigger == "channel-all":
-        return no_update, CHANNEL_NAMES
+        return vip, CHANNEL_NAMES
     if trigger == "vip-graph" and vip_click:
         tier = vip_click["points"][0].get("x")
-        return (toggle(vip, tier, TIER_NAMES), no_update) if tier in TIER_ID else (no_update, no_update)
+        return (toggle(vip, tier, TIER_NAMES), chans) if tier in TIER_ID else (vip, chans)
     if trigger == "chan-graph":
-        channel = None
-        if ctx.triggered_prop_ids and "chan-graph.clickAnnotationData" in ctx.triggered_prop_ids:
+        if "chan-graph.clickAnnotationData" in prop_ids:
             channel = ((chan_label_click or {}).get("annotation") or {}).get("name")
-        elif chan_click:
-            channel = chan_click["points"][0].get("customdata")
-        if channel in CHANNEL_ID:
-            return no_update, toggle(chans, channel, CHANNEL_NAMES)
-        return no_update, no_update
+        else:
+            channel = ((chan_click or {}).get("points") or [{}])[0].get("customdata")
+        return (vip, toggle(chans, channel, CHANNEL_NAMES)) if channel in CHANNEL_ID else (vip, chans)
     if trigger == "heat-graph" and heat_click:
         point = heat_click["points"][0]
         tier, channel = point.get("y"), point.get("x")
         if tier not in TIER_ID or channel not in CHANNEL_ID:
-            return no_update, no_update
-        if list(vip or []) == [tier] and list(chans or []) == [channel]:
+            return vip, chans
+        if vip == [tier] and chans == [channel]:
             return TIER_NAMES, CHANNEL_NAMES                 # same cell again: show everything
         return [tier], [channel]
-    return no_update, no_update
+    before = before or {}
+    if trigger == "vip-filter":
+        return chip_focus(vip, before.get("vip"), TIER_NAMES), chans
+    if trigger == "channel-filter":
+        return vip, chip_focus(chans, before.get("chans"), CHANNEL_NAMES)
+    # the date picker, or the first load
+    return [t for t in TIER_NAMES if t in vip], [c for c in CHANNEL_NAMES if c in chans]
 
 
-@app.callback(
-    Output("focus-text", "children"), Output("focus-clear", "style"),
-    Input("vip-filter", "value"), Input("channel-filter", "value"),
-)
 def update_focus(vip, chans):
     label = focus_label(vip, chans)
     if not label:
@@ -525,12 +541,6 @@ def update_focus(vip, chans):
 
 
 # ---------------------------------------------------------------- callbacks: headline + KPI row
-@app.callback(
-    Output("review-days", "children"), Output("compare-text", "children"),
-    Output("headline", "children"), Output("kpi-row", "children"),
-    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
-    Input("channel-filter", "value"),
-)
 def update_header(start, end, vip, chans):
     p = get_periods(start, end)
     if p is None:
@@ -541,16 +551,8 @@ def update_header(start, end, vip, chans):
     else:
         compare_text = f"No comparison: the data starts on {FIRST_DAY.day} {FIRST_DAY:%b}."
 
-    where, vparams = focus_sql(vip, chans)
-    tot = run_sql(f"""
-        SELECT {PERIOD_SQL},
-               SUM(b.wager - b.payout)     AS revenue,
-               COUNT(DISTINCT b.player_id) AS players,
-               COUNT(*)                    AS bets
-        FROM bets b
-        JOIN players p ON p.player_id = b.player_id
-        {WHERE_SQL}{where}
-        GROUP BY period""", p["sql"] + vparams).set_index("period")
+    w = in_periods(focus_rows(FACTS, vip, chans), p)
+    tot = w.groupby("period").agg(revenue=("revenue", "sum"), players=("player_id", "nunique"), bets=("bets", "sum"))
 
     def get(period, col):
         return float(tot.at[period, col]) if period in tot.index else 0.0
@@ -650,7 +652,7 @@ def context_note(pcts: dict, revenue_pct) -> str:
 def sparkline(s: pd.Series, review_start: pd.Timestamp, main: bool = True,
               width: int = 120, height: int = 44) -> go.Figure:
     """Tiny daily line: gray for the comparison period, blue (revenue) or dark gray (the rest) for the review period."""
-    fig = go.Figure()
+    fig = new_fig()
     before, after = s[s.index < review_start], s[s.index >= review_start]
     if not before.empty:
         joined = pd.concat([before, after.iloc[:1]])
@@ -667,11 +669,6 @@ def sparkline(s: pd.Series, review_start: pd.Timestamp, main: bool = True,
 
 
 # ---------------------------------------------------------------- View 1: daily revenue
-@app.callback(
-    Output("trend-graph", "figure"), Output("trend-sub", "children"), Output("trend-table", "children"),
-    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
-    Input("channel-filter", "value"),
-)
 def update_trend(start, end, vip, chans):
     height = 270
     p = get_periods(start, end)
@@ -686,7 +683,7 @@ def update_trend(start, end, vip, chans):
     history = s[(s.index >= usual_from) & (s.index < r0)]
     usual_dates = f"{usual_from.day} {usual_from:%b} – {(r0 - pd.Timedelta(days=1)).day} {(r0 - pd.Timedelta(days=1)):%b}"
 
-    fig = go.Figure()
+    fig = new_fig()
     half = pd.Timedelta(hours=12)
     fig.add_vrect(x0=r0 - half, x1=r1 + half, fillcolor=BLUE, opacity=0.08, line_width=0, layer="below")
     subtitle = f"Review period {p['review_label']}: {num(review.mean())} credits a day on average."
@@ -743,31 +740,20 @@ def update_trend(start, end, vip, chans):
 
 
 # ---------------------------------------------------------------- View 2: revenue by VIP
-@app.callback(
-    Output("vip-graph", "figure"), Output("vip-sub", "children"), Output("vip-table", "children"),
-    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
-    Input("channel-filter", "value"),
-)
 def update_vip(start, end, vip, chans):
     height = 320
     p = get_periods(start, end)
     if p is None or not p["has_comparison"]:
         return empty_fig("Needs a comparison period", height), "", None
-    cwhere, cparams = channel_filter_sql(chans)
-    df = run_sql(f"""
-        SELECT v.tier_name AS tier, {PERIOD_SQL}, SUM(b.wager - b.payout) AS value
-        FROM bets b
-        JOIN players   p ON p.player_id   = b.player_id
-        JOIN vip_tiers v ON v.vip_tier_id = p.vip_tier_id
-        {WHERE_SQL}{cwhere}
-        GROUP BY v.vip_tier_id, period""", p["sql"] + cparams)
+    w = in_periods(focus_rows(CUBE, None, chans), p)       # bars: every tier, counted in the chosen channels
+    df = w.groupby(["tier", "period"], as_index=False)["revenue"].sum().rename(columns={"revenue": "value"})
     t = compare(df, ["tier"], [TIER_NAMES])
     selected = set(vip or TIER_NAMES)
     opacity = [1.0 if tier in selected else 0.3 for tier in t["tier"]]
     chan_note = "" if is_all(chans, CHANNEL_NAMES) else f" In {', '.join(c for c in CHANNEL_NAMES if c in chans)} only."
     worst = t.loc[t["change"].idxmin()] if t["change"].min() < 0 else None
 
-    fig = go.Figure()
+    fig = new_fig()
     fig.add_trace(go.Bar(x=t["tier"], y=t["comparison"], name=f"Comparison ({p['comparison_label']})",
                          marker=dict(color=COMP_GRAY, opacity=opacity),
                          hovertemplate="<b>%{y:,.0f}</b> credits<br>%{x} · " + p["comparison_label"]
@@ -803,27 +789,15 @@ def update_vip(start, end, vip, chans):
 
 
 # ---------------------------------------------------------------- View 3: daily bets by channel
-@app.callback(
-    Output("chan-graph", "figure"), Output("chan-sub", "children"), Output("chan-table", "children"),
-    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
-    Input("channel-filter", "value"),
-)
 def update_channels(start, end, vip, chans):
     height = 320
     p = get_periods(start, end)
     if p is None or not p["has_comparison"]:
         return empty_fig("Needs a comparison period", height), "", None
-    where, vparams = vip_filter_sql(vip)
-    df = run_sql(f"""
-        SELECT DATE(b.bet_time) AS day, c.channel_name AS channel, COUNT(*) AS value
-        FROM bets b
-        JOIN players  p ON p.player_id  = b.player_id
-        JOIN channels c ON c.channel_id = b.channel_id
-        WHERE b.bet_time >= ? AND b.bet_time < ?{where}
-        GROUP BY day, c.channel_id""", p["sql"][1:] + vparams)
+    w = in_periods(focus_rows(CUBE, vip, None), p)         # lines: every channel, for the chosen VIP tiers
+    df = w.groupby(["day", "channel"], as_index=False)["bets"].sum().rename(columns={"bets": "value"})
     if df.empty:
         return empty_fig("No bets in these periods", height), "", None
-    df["day"] = pd.to_datetime(df["day"])
     days = pd.date_range(p["c0"], p["r1"])
     wide = df.pivot_table(index="day", columns="channel", values="value", aggfunc="sum").reindex(
         index=days, columns=CHANNEL_NAMES)
@@ -841,7 +815,7 @@ def update_channels(start, end, vip, chans):
     drop_ch = t.loc[t["change"].idxmin(), "channel"] if t["change"].min() < 0 else None
     rise_ch = t.loc[t["change"].idxmax(), "channel"] if t["change"].max() > 0 else None
 
-    fig = go.Figure()
+    fig = new_fig()
     focused = not is_all(chans, CHANNEL_NAMES)
     chosen = set(chans or CHANNEL_NAMES)
     order = [ch for ch in CHANNEL_NAMES if ch not in (drop_ch, rise_ch)] + [c for c in (rise_ch, drop_ch) if c]
@@ -900,23 +874,18 @@ def update_channels(start, end, vip, chans):
 
 
 # ---------------------------------------------------------------- View 4: VIP x channel drill-down
-@app.callback(
-    Output("heat-graph", "figure"), Output("heat-sub", "children"), Output("heat-table", "children"),
-    Input("review-range", "start_date"), Input("review-range", "end_date"), Input("vip-filter", "value"),
-    Input("channel-filter", "value"),
-)
 def update_heat(start, end, vip, chans):
     height = 320
     p = get_periods(start, end)
     if p is None or not p["has_comparison"]:
         return empty_fig("Needs a comparison period", height), "", None
     t = tier_channel_change(p)
-    rows = TIER_NAMES[::-1]  # VIP4 on top
+    rows = TIER_NAMES[::-1]  # Plotly draws the first row at the bottom: VIP0 on top, VIP4 at the bottom
     z = t.pivot(index="tier", columns="channel", values="change").reindex(index=rows, columns=CHANNEL_NAMES)
     cmp_ = t.pivot(index="tier", columns="channel", values="comparison").reindex(index=rows, columns=CHANNEL_NAMES)
     rev = t.pivot(index="tier", columns="channel", values="review").reindex(index=rows, columns=CHANNEL_NAMES)
     limit = max(abs(z.values.min()), abs(z.values.max()), 1)
-    fig = go.Figure(go.Heatmap(
+    fig = new_fig(go.Heatmap(
         z=z.values, x=CHANNEL_NAMES, y=rows, text=z.map(signed_k).values, texttemplate="%{text}",
         textfont=dict(size=13, color=INK), colorscale=HEAT_SCALE, zmin=-limit, zmax=limit, zmid=0,
         xgap=3, ygap=3, customdata=np.dstack([cmp_.values, rev.values]),
@@ -926,16 +895,22 @@ def update_heat(start, end, vip, chans):
         colorbar=dict(title=dict(text="Change (credits)", side="top"), tickformat="~s", len=0.85,
                       thickness=12, outlinewidth=0),
     ))
-    selected, chosen = set(vip or TIER_NAMES), set(chans or CHANNEL_NAMES)
-    for yi, tier in enumerate(rows):  # fade every cell outside the focus (VIP tier and channel)
-        for xi, ch in enumerate(CHANNEL_NAMES):
-            if tier not in selected or ch not in chosen:
-                fig.add_shape(type="rect", x0=xi - 0.5, x1=xi + 0.5, y0=yi - 0.5, y1=yi + 0.5,
-                              fillcolor="white", opacity=0.7, line_width=0)
     worst = t.loc[t["change"].idxmin()]
-    if worst["change"] < 0:
+    focused = not (is_all(vip, TIER_NAMES) and is_all(chans, CHANNEL_NAMES))
+    frames = []
+    if focused:
+        # A black frame around what the page is focused on: VIP rows, channel columns, or both (cells)
+        row_ix = [rows.index(t_) for t_ in rows if is_all(vip, TIER_NAMES) or t_ in vip]
+        col_ix = [CHANNEL_NAMES.index(c) for c in CHANNEL_NAMES if is_all(chans, CHANNEL_NAMES) or c in chans]
+        for r_lo, r_hi in runs(row_ix):
+            for c_lo, c_hi in runs(col_ix):
+                frames.append((c_lo, c_hi, r_lo, r_hi))
+    elif worst["change"] < 0:
+        # Nothing picked yet: frame the biggest loss, as the place to start
         xi, yi = CHANNEL_NAMES.index(worst["channel"]), rows.index(worst["tier"])
-        fig.add_shape(type="rect", x0=xi - 0.5, x1=xi + 0.5, y0=yi - 0.5, y1=yi + 0.5, line=dict(color=INK, width=3))
+        frames.append((xi, xi, yi, yi))
+    fig.update_layout(shapes=[dict(type="rect", x0=c_lo - 0.5, x1=c_hi + 0.5, y0=r_lo - 0.5, y1=r_hi + 0.5,
+                                   line=dict(color=INK, width=3)) for c_lo, c_hi, r_lo, r_hi in frames])
     base_layout(fig, height)
     fig.update_layout(margin=dict(l=70, t=16, b=44), clickmode="event", dragmode=False)
     fig.update_xaxes(linecolor="white", ticks="", tickfont=dict(color=INK, size=13))
@@ -943,9 +918,46 @@ def update_heat(start, end, vip, chans):
     subtitle = f"Credits vs {p['comparison_label']} (red = loss, green = gain)."
     if worst["change"] < 0:
         subtitle += f" Biggest loss: {worst['tier']} in {worst['channel']}, {signed_k(worst['change'])}."
+    if focused:
+        subtitle += f" Framed: {focus_label(vip, chans)}."
     out = t.sort_values("change")
     return fig, subtitle, table(out, {"tier": "VIP tier", "channel": "Channel", "comparison": p["comparison_label"],
                                       "review": p["review_label"], "change": "Change", "pct": "Change %"})
+
+
+# ---------------------------------------------------------------- one callback for the whole page
+# Any click (a chart, a chip, the dates) sends ONE request and gets every chart back at once.
+# The clicked chart's clickData is cleared afterwards, so clicking the same bar again works too.
+@app.callback(
+    Output("vip-filter", "value"), Output("channel-filter", "value"), Output("focus-store", "data"),
+    Output("vip-graph", "clickData"), Output("chan-graph", "clickData"),
+    Output("chan-graph", "clickAnnotationData"), Output("heat-graph", "clickData"),
+    Output("focus-text", "children"), Output("focus-clear", "style"),
+    Output("review-days", "children"), Output("compare-text", "children"),
+    Output("headline", "children"), Output("kpi-row", "children"),
+    Output("trend-graph", "figure"), Output("trend-sub", "children"), Output("trend-table", "children"),
+    Output("vip-graph", "figure"), Output("vip-sub", "children"), Output("vip-table", "children"),
+    Output("chan-graph", "figure"), Output("chan-sub", "children"), Output("chan-table", "children"),
+    Output("heat-graph", "figure"), Output("heat-sub", "children"), Output("heat-table", "children"),
+    Input("review-range", "start_date"), Input("review-range", "end_date"),
+    Input("vip-filter", "value"), Input("channel-filter", "value"),
+    Input("vip-all", "n_clicks"), Input("channel-all", "n_clicks"), Input("focus-clear", "n_clicks"),
+    Input("vip-graph", "clickData"), Input("chan-graph", "clickData"),
+    Input("chan-graph", "clickAnnotationData"), Input("heat-graph", "clickData"),
+    State("focus-store", "data"),
+)
+def refresh(start, end, vip, chans, _vip_all, _chan_all, _clear, vip_click, chan_click, chan_label_click, heat_click,
+            before):
+    prop_ids = set(ctx.triggered_prop_ids) if ctx.triggered_prop_ids else set()
+    vip, chans = next_focus(ctx.triggered_id, prop_ids, vip, chans, vip_click, chan_click, chan_label_click, heat_click,
+                            before)
+    return (vip, chans, {"vip": vip, "chans": chans}, None, None, None, None,
+            *update_focus(vip, chans),
+            *update_header(start, end, vip, chans),
+            *update_trend(start, end, vip, chans),
+            *update_vip(start, end, vip, chans),
+            *update_channels(start, end, vip, chans),
+            *update_heat(start, end, vip, chans))
 
 
 if __name__ == "__main__":
