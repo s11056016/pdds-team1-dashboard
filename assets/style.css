@@ -159,3 +159,19 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 4px; }
 .brand-team { color: var(--ink-2); font-size: 12px; border-left: 1px solid var(--line); padding-left: 8px; }
 .audience { margin: 1px 0 0; font-size: 12px; font-weight: 600; color: var(--blue); }
 .brand-fish { width: 32px; height: 18px; display: block; }
+
+/* Header: deep-sea gradient with wave lines (from the team's Revenue review page) */
+.top {
+  background:
+    url("waves.svg") right center / 58% 100% no-repeat,
+    linear-gradient(100deg, #0d2340 0%, #0f2f4d 45%, #0e4a5e 100%);
+  border-bottom: none; color: #ffffff; padding: 20px 40px 18px;
+}
+.top .brand-name { color: #ffffff; }
+.top .brand-team { color: #a9bfd6; border-left-color: rgba(255, 255, 255, 0.25); }
+.top h1 { color: #ffffff; font-size: 30px; font-weight: 700; letter-spacing: -0.02em; margin-top: 4px; }
+.top .audience { color: #7fe3d4; }
+.top .question { color: #c9d6e4; }
+.top .headline { background: rgba(255, 255, 255, 0.10); color: #ffffff; border: 1px solid rgba(255, 255, 255, 0.14); max-width: 900px; }
+.top .start summary { color: #7fe3d4; }
+.top .start ol { color: #d6e2ee; background: rgba(13, 35, 64, 0.85); border-radius: 8px; padding: 8px 12px 8px 28px; }

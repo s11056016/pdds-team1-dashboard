@@ -1,5 +1,5 @@
 """
-Revenue review - Fishing operations dashboard (Team 01)
+Revenue Operations Dashboard - Fishing Game Corporation (Team 01)
 Python + SQLite + pandas + Plotly + Dash
 
 User:      operations team leader
@@ -268,7 +268,7 @@ def card(title, sub_id, graph_id, table_id, info=None, note=None):
 
 
 COMPANY = "Fishing Game Corporation"  # fictional company name for the page
-app = Dash(__name__, title=f"Revenue review · {COMPANY}")
+app = Dash(__name__, title=f"Revenue Operations Dashboard · {COMPANY}")
 server = app.server  # for gunicorn on Render
 
 app.layout = html.Div(className="page", children=[
@@ -280,8 +280,8 @@ app.layout = html.Div(className="page", children=[
                     html.Span(COMPANY, className="brand-name"),
                     html.Span("Team 01", className="brand-team"),
                 ]),
-                html.H1("Revenue review"),
-                html.P("Revenue Operations Dashboard · for Operations Managers", className="audience"),
+                html.H1("Revenue Operations Dashboard"),
+                html.P("For the Operations Team", className="audience"),
                 html.P("Why did revenue change, and which VIP tier and channel should we look at first?",
                        className="question"),
             ]),
