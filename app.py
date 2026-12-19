@@ -292,13 +292,17 @@ def empty_fig(message: str, height: int) -> go.Figure:
 
 
 def add_period_strips(fig: go.Figure, p: dict, narrow: bool = False) -> None:
-    """Two thin bars above the plot that name the comparison and review periods.
+    """Two thin bars above the plot that name the comparison and review periods, and a light shade over each
+    period in the plot itself: light gray = comparison, light blue = review.
     narrow=True (long time axis): the comparison label sits left of its bar so the two labels never touch."""
     half = pd.Timedelta(hours=12)
     r0, r1, c0, c1 = (pd.Timestamp(p[k]) for k in ("r0", "r1", "c0", "c1"))
     strips = [(r0, r1, BLUE, "Review", p["review_label"])]
     if p["has_comparison"]:
         strips.insert(0, (c0, c1, COMP_GRAY, "Comparison", p["comparison_label"]))
+    for x0, x1, color, label, _ in strips:
+        fig.add_vrect(x0=x0 - half, x1=x1 + half, fillcolor=color, opacity=0.08 if label == "Review" else 0.18,
+                      line_width=0, layer="below")
     for x0, x1, color, label, dates in strips:
         fig.add_shape(type="rect", xref="x", yref="paper", x0=x0 - half, x1=x1 + half,
                       y0=1.015, y1=1.045, fillcolor=color, line_width=0)
@@ -452,7 +456,8 @@ app.layout = html.Div(className="page", children=[
               f"(10th to 90th percentile) in the {USUAL_WEEKS} weeks right before the review period. It starts at those "
               "weeks and continues through the review period, so the review days can be compared with it. The dashed line "
               "is the mean: the average daily revenue of every day in the data, from the first day to the last. "
-              "Blue is the review period; the bars above the chart mark the comparison and review periods. "
+              "Light blue shading is the review period and light gray shading the comparison period; the bars above "
+              "the chart name them with their dates. "
               "The y-axis starts near the data, not at zero, so changes are easy to see."),
 
     html.Div(className="two-col", children=[
@@ -464,7 +469,8 @@ app.layout = html.Div(className="page", children=[
              clickable=True),
         # View 3 - daily bets by channel
         card("Daily bets by channel", "chan-sub", "chan-graph", "chan-table",
-             info="Number of bets per day in each channel, comparison period then review period. "
+             info="Number of bets per day in each channel, comparison period (light gray shading) then review period "
+                  "(light blue shading). "
                   "Red = the channel with the biggest drop, green = the biggest rise, gray = the rest. "
                   "The dotted line marks the Festival launch. Click a line or its name to focus the whole page "
                   "on that channel.",
@@ -737,7 +743,6 @@ def update_trend(p, vip, chans):
 
     fig = new_fig()
     half = pd.Timedelta(hours=12)
-    fig.add_vrect(x0=r0 - half, x1=r1 + half, fillcolor=BLUE, opacity=0.08, line_width=0, layer="below")
     subtitle = f"Review period {p['review_label']}: {num(review.mean())} credits a day on average."
     # Mean line: the average day over the whole history, from the first day in the data to the last
     mean_all = s[s.index >= opened].mean()
