@@ -86,14 +86,16 @@ Clicking a VIP bar or a grid row focuses the page on that VIP tier.
 ## Changes made after the TA and instructor feedback
 
 - "Weekly revenue" became **daily revenue**, so a review period never has to end on a full week.
-  The chart opens on the 12 weeks used for the usual range plus both periods (double-click to see all dates),
+  The chart opens on the 8 weeks used for the usual level plus the review period (double-click to see all dates),
   and its y-axis starts near the data instead of at zero, so there is no empty space under the line.
 - The whole date range is shown and the **selected review period is highlighted** in blue.
 - The **comparison period is always the same length** as the review period and is labelled with its
   real dates (for example "2–15 Nov"), not "previous".
 - Comparison and review are easy to tell apart: light gray vs blue, plus labelled bars above the time charts
   instead of two similar background shades.
-- The **usual range** stays, with an "About this chart" explanation that opens only when clicked.
+- The **usual range** stays, with an "About this chart" explanation that opens only when clicked. The usual level
+  (dotted line) is the median daily revenue of the 8 weeks right before the review period, so a drop inside the
+  review period cannot pull it down; the line is named at its right end and explains itself on hover.
 - Default window: the last two full weeks (Monday to Sunday), so both periods have the same weekdays and weekends.
 - Page order: KPI row → daily trend → VIP and channel → VIP × channel drill-down. Each chart has a
   one-line takeaway under its title.
