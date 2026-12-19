@@ -163,8 +163,8 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 4px; }
 /* Header: deep-sea gradient with wave lines (from the team's Revenue review page) */
 .top {
   background:
-    url("waves.svg") right center / 58% 100% no-repeat,
-    linear-gradient(100deg, #0d2340 0%, #0f2f4d 45%, #0e4a5e 100%);
+    url("waves.svg") center / 100% 100% no-repeat,
+    linear-gradient(100deg, #0c2240 0%, #0e2d4c 45%, #0d4a5f 100%);
   border-bottom: none; color: #ffffff; padding: 20px 40px 18px;
 }
 .top .brand-name { color: #ffffff; }
