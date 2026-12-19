@@ -538,9 +538,11 @@ def sparkline(s: pd.Series, review_start: pd.Timestamp, main: bool = True,
     before, after = s[s.index < review_start], s[s.index >= review_start]
     if not before.empty:
         joined = pd.concat([before, after.iloc[:1]])
-        fig.add_trace(go.Scatter(x=joined.index, y=joined.values, mode="lines", line=dict(color=LINE_GRAY, width=2)))
+        fig.add_trace(go.Scatter(x=joined.index, y=joined.values, mode="lines",
+                                 line=dict(color=LINE_GRAY if main else "#9aa0a6", width=2 if main else 2.5)))
+    # Context lines (players, bets): darker and thicker so they read clearly, but still gray
     fig.add_trace(go.Scatter(x=after.index, y=after.values, mode="lines",
-                             line=dict(color=BLUE if main else "#7d7d7d", width=2)))
+                             line=dict(color=BLUE if main else "#3c4043", width=2 if main else 3)))
     fig.update_layout(template="none", height=height, width=width, margin=dict(l=2, r=2, t=3, b=3),
                       showlegend=False, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)")
     fig.update_xaxes(visible=False)
