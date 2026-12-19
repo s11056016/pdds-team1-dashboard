@@ -79,8 +79,16 @@ Designed pattern in the data (modelled on real game operations):
 | Revenue change by VIP and channel | `update_heat` | Exactly where was revenue lost? |
 
 Shared controls (one bar above the charts that stays on screen while scrolling): review period with any
-start and end date (default: the last two full weeks, 16–29 Nov), an automatic comparison period of the same
-length shown with its dates, VIP segments and channels.
+start and end date (default: the last two full weeks, 16–29 Nov), a comparison period, VIP segments and channels.
+
+**Comparison period.** *Auto* (default) = the same number of days right before the review period, and it follows the
+review period when that changes. The team can also pick its own comparison dates, of any length, as long as they end
+before the review period starts — for example an earlier campaign two months ago, which may not have been 7 or 14
+days long. The badge then says *Custom · N days*, the custom dates stay when the review period changes, and
+**↺ Auto** brings the default back. When the two periods have different lengths, every number and chart compares
+**averages per day** (the KPI row, headline, VIP bars, grid and subtitles all say "a day"), because totals of
+periods with different lengths are not comparable. The channel chart then hides the days between the two periods,
+so they sit side by side.
 
 **Linked charts (cross-filtering).** Every chart is linked to the same focus, so one click changes the whole page:
 

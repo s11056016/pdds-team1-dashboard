@@ -98,6 +98,21 @@ h1 { font-size: 22px; font-weight: 600; margin: 2px 0 0; letter-spacing: -0.01em
   background: var(--blue-soft); border-color: #b9d3f6; color: #174ea6; font-weight: 600;
 }
 
+/* Review + comparison pickers side by side; VIP and channel chips stacked in one block */
+.days-note { font-size: 12px; color: var(--ink-2); }
+.compare-mode { display: inline-flex; align-items: center; gap: 6px; }
+.badge.auto { color: #0b6b5d; background: #e3f5f1; }
+.badge.custom { color: #8a4b00; background: #fdf0dc; }
+.link-btn {
+  font: inherit; font-size: 11px; font-weight: 600; color: var(--blue); background: none; border: 0;
+  padding: 0; cursor: pointer;
+}
+.link-btn:hover { text-decoration: underline; }
+.control-block .control-head { min-width: 0; }
+.segments { gap: 6px; }
+.seg-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.seg-label { width: 92px; flex: none; }
+
 /* Focus bar: says what every chart is filtered to; charts are linked by clicking */
 .focus-bar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
