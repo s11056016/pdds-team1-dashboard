@@ -336,10 +336,9 @@ app.layout = html.Div(className="page", children=[
          info="One point per day, so a selected period never has to wait for a full week. "
               f"The chart starts {USUAL_WEEKS} weeks before the review period; double-click it to see every day "
               f"since {FIRST_DAY.day} {FIRST_DAY:%b}. The gray band is the usual range: the middle 80% of daily revenue "
-              f"(10th to 90th percentile) in those {USUAL_WEEKS} weeks. The line is the usual level: the median "
-              "daily revenue of the same weeks. It is solid over the weeks it is calculated from and dashed across the "
-              "review period, where it is the yardstick the review days are compared with. Both leave out the review "
-              "period, so a drop inside it cannot pull them down; the median also ignores a few unusually high or low days. "
+              f"(10th to 90th percentile) in the {USUAL_WEEKS} weeks right before the review period, drawn only over those "
+              "weeks. The dashed line is the mean: the average daily revenue of every day in the data, from the first day "
+              "to the last. "
               "Blue is the review period; the bars above the chart mark the comparison and review periods. "
               "The y-axis starts near the data, not at zero, so changes are easy to see."),
 
@@ -376,10 +375,10 @@ app.layout = html.Div(className="page", children=[
             html.Dt("Practice"), html.Dd("Low-stake rooms for learning the game."),
             html.Dt("Festival"), html.Dd("Festival event rooms from 15 Nov 2026, with a high payback rate: "
                                          "players get back about 99% of what they bet."),
-            html.Dt("Usual level / usual range"), html.Dd(
-                f"From the {USUAL_WEEKS} weeks right before the review period: the usual level is the median daily "
-                "revenue (solid line over those weeks, dashed across the review period), the usual range the middle "
-                "80% of days (gray band)."),
+            html.Dt("Usual range"), html.Dd(
+                f"The middle 80% of daily revenue in the {USUAL_WEEKS} weeks right before the review period (gray band)."),
+            html.Dt("Mean"), html.Dd("The average daily revenue of every day in the data, from the first day to the "
+                                     "last (dashed line)."),
             html.Dt("Review / comparison period"), html.Dd(
                 "Any start and end date you pick, and the same number of days right before them. The default is the last "
                 "two full weeks (Monday to Sunday), so both periods have the same weekdays and weekends."),
@@ -571,30 +570,32 @@ def update_trend(start, end, vip):
     half = pd.Timedelta(hours=12)
     fig.add_vrect(x0=r0 - half, x1=r1 + half, fillcolor=BLUE, opacity=0.08, line_width=0, layer="below")
     subtitle = f"Review period {p['review_label']}: {num(review.mean())} credits a day on average."
+    # Mean line: the average day over the whole history, from the first day in the data to the last
+    mean_all = s.mean()
+    mean_dates = f"{FIRST_DAY.day} {FIRST_DAY:%b} – {LAST_DAY.day} {LAST_DAY:%b}"
+    mean_hover = (f"<b>Mean: {num(mean_all)}</b> credits a day<br>Average of every day, {mean_dates}<extra></extra>")
+    fig.add_trace(go.Scatter(x=[s.index[0] - half, s.index[-1] + half], y=[mean_all, mean_all], mode="lines",
+                             line=dict(color=INK_2, width=1.5, dash="dash"), hovertemplate=mean_hover))
+    fig.add_annotation(x=1.0, xref="paper", y=mean_all, xanchor="left", xshift=6, showarrow=False, align="left",
+                       text=f"<b>Mean</b><br>{num(mean_all)}<br>all days", font=dict(size=11, color=INK_2))
+    change = (review.mean() - mean_all) / mean_all * 100 if mean_all else 0
+    fig.add_annotation(x=r0 + (r1 - r0) / 2, y=review.min(), yanchor="top", yshift=-6, showarrow=False,
+                       text=f"<b>{pct_text(change)}</b> vs mean",
+                       font=dict(size=12, color=RED if change < 0 else GREEN_TEXT))
+    subtitle += (f" That is {abs(change):.0f}% {'below' if change < 0 else 'above'} the mean of every day "
+                 f"since {FIRST_DAY.day} {FIRST_DAY:%b} ({num(mean_all)}).")
+    # Usual range: the middle 80% of days in the 8 weeks right before the review period, drawn only over those weeks
     if len(history) >= 14:
-        lo, hi, usual = history.quantile(0.10), history.quantile(0.90), history.median()
+        lo, hi = history.quantile(0.10), history.quantile(0.90)
         fig.add_shape(type="rect", xref="x", yref="y", x0=usual_from - half, x1=r0 - half, y0=lo, y1=hi,
                       fillcolor="#000000", opacity=0.07, line_width=0, layer="below")
         fig.add_annotation(x=usual_from, y=hi, xanchor="left", yanchor="bottom", showarrow=False,
                            text=f"Usual range · {usual_dates}", bgcolor="rgba(255,255,255,0.85)",
                            font=dict(size=11, color=INK_2))
-        # Usual level: solid over the 8 weeks it is calculated from, dashed across the review period it is
-        # compared with; both can be hovered, and the line is named at its right end
-        usual_hover = (f"<b>Usual level: {num(usual)}</b> credits a day<br>Median daily revenue, {usual_dates}"
-                       f"<br>(the {USUAL_WEEKS} weeks before the review period)<extra></extra>")
-        fig.add_trace(go.Scatter(x=[usual_from - half, r0 - half], y=[usual, usual], mode="lines",
-                                 line=dict(color=INK_2, width=2), hovertemplate=usual_hover))
-        fig.add_trace(go.Scatter(x=[r0 - half, r1 + half], y=[usual, usual], mode="lines",
-                                 line=dict(color=INK_2, width=1.5, dash="dash"), hovertemplate=usual_hover))
-        fig.add_annotation(x=1.0, xref="paper", y=usual, xanchor="left", xshift=6, showarrow=False, align="left",
-                           text=f"<b>Usual level</b><br>{num(usual)}<br>{USUAL_WEEKS}-week median",
-                           font=dict(size=11, color=INK_2))
-        change = (review.mean() - usual) / usual * 100 if usual else 0
-        fig.add_annotation(x=r0 + (r1 - r0) / 2, y=review.min(), yanchor="top", yshift=-6, showarrow=False,
-                           text=f"<b>{pct_text(change)}</b> vs usual level",
-                           font=dict(size=12, color=RED if change < 0 else GREEN_TEXT))
-        subtitle += (f" That is {abs(change):.0f}% {'below' if change < 0 else 'above'} the usual level of "
-                     f"{num(usual)} (median of {usual_dates}).")
+        if review.mean() < lo:
+            subtitle += f" It is also below the usual range of the {USUAL_WEEKS} weeks before ({num(lo)}–{num(hi)})."
+        elif review.mean() > hi:
+            subtitle += f" It is also above the usual range of the {USUAL_WEEKS} weeks before ({num(lo)}–{num(hi)})."
     # Whole history in gray, review days in blue
     fig.add_trace(go.Scatter(x=s.index, y=s.values, mode="lines", line=dict(color=LINE_GRAY, width=1.5),
                              customdata=[f"{d:%a %d %b}" for d in s.index],
