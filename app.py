@@ -336,9 +336,10 @@ app.layout = html.Div(className="page", children=[
          info="One point per day, so a selected period never has to wait for a full week. "
               f"The chart starts {USUAL_WEEKS} weeks before the review period; double-click it to see every day "
               f"since {FIRST_DAY.day} {FIRST_DAY:%b}. The gray band is the usual range: the middle 80% of daily revenue "
-              f"(10th to 90th percentile) in those {USUAL_WEEKS} weeks. The dotted line is the usual level: the median "
-              "daily revenue of the same weeks. Both leave out the review period, so a drop inside it cannot pull "
-              "them down; the median also ignores a few unusually high or low days. "
+              f"(10th to 90th percentile) in those {USUAL_WEEKS} weeks. The line is the usual level: the median "
+              "daily revenue of the same weeks. It is solid over the weeks it is calculated from and dashed across the "
+              "review period, where it is the yardstick the review days are compared with. Both leave out the review "
+              "period, so a drop inside it cannot pull them down; the median also ignores a few unusually high or low days. "
               "Blue is the review period; the bars above the chart mark the comparison and review periods. "
               "The y-axis starts near the data, not at zero, so changes are easy to see."),
 
@@ -377,7 +378,8 @@ app.layout = html.Div(className="page", children=[
                                          "players get back about 99% of what they bet."),
             html.Dt("Usual level / usual range"), html.Dd(
                 f"From the {USUAL_WEEKS} weeks right before the review period: the usual level is the median daily "
-                "revenue (dotted line), the usual range the middle 80% of days (gray band)."),
+                "revenue (solid line over those weeks, dashed across the review period), the usual range the middle "
+                "80% of days (gray band)."),
             html.Dt("Review / comparison period"), html.Dd(
                 "Any start and end date you pick, and the same number of days right before them. The default is the last "
                 "two full weeks (Monday to Sunday), so both periods have the same weekdays and weekends."),
@@ -574,13 +576,16 @@ def update_trend(start, end, vip):
         fig.add_shape(type="rect", xref="x", yref="y", x0=usual_from - half, x1=r0 - half, y0=lo, y1=hi,
                       fillcolor="#000000", opacity=0.07, line_width=0, layer="below")
         fig.add_annotation(x=usual_from, y=hi, xanchor="left", yanchor="bottom", showarrow=False,
-                           text="Usual range", bgcolor="rgba(255,255,255,0.85)", font=dict(size=11, color=INK_2))
-        # Usual level: a dotted line you can hover, named at its right end
-        line_x = [usual_from - half, r1 + half]
-        fig.add_trace(go.Scatter(
-            x=line_x, y=[usual, usual], mode="lines", line=dict(color=INK_2, width=1.5, dash="dot"),
-            hovertemplate=(f"<b>Usual level: {num(usual)}</b> credits a day<br>Median daily revenue, {usual_dates}"
-                           f"<br>(the {USUAL_WEEKS} weeks before the review period)<extra></extra>")))
+                           text=f"Usual range · {usual_dates}", bgcolor="rgba(255,255,255,0.85)",
+                           font=dict(size=11, color=INK_2))
+        # Usual level: solid over the 8 weeks it is calculated from, dashed across the review period it is
+        # compared with; both can be hovered, and the line is named at its right end
+        usual_hover = (f"<b>Usual level: {num(usual)}</b> credits a day<br>Median daily revenue, {usual_dates}"
+                       f"<br>(the {USUAL_WEEKS} weeks before the review period)<extra></extra>")
+        fig.add_trace(go.Scatter(x=[usual_from - half, r0 - half], y=[usual, usual], mode="lines",
+                                 line=dict(color=INK_2, width=2), hovertemplate=usual_hover))
+        fig.add_trace(go.Scatter(x=[r0 - half, r1 + half], y=[usual, usual], mode="lines",
+                                 line=dict(color=INK_2, width=1.5, dash="dash"), hovertemplate=usual_hover))
         fig.add_annotation(x=1.0, xref="paper", y=usual, xanchor="left", xshift=6, showarrow=False, align="left",
                            text=f"<b>Usual level</b><br>{num(usual)}<br>{USUAL_WEEKS}-week median",
                            font=dict(size=11, color=INK_2))

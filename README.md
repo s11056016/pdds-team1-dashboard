@@ -94,8 +94,9 @@ Clicking a VIP bar or a grid row focuses the page on that VIP tier.
 - Comparison and review are easy to tell apart: light gray vs blue, plus labelled bars above the time charts
   instead of two similar background shades.
 - The **usual range** stays, with an "About this chart" explanation that opens only when clicked. The usual level
-  (dotted line) is the median daily revenue of the 8 weeks right before the review period, so a drop inside the
-  review period cannot pull it down; the line is named at its right end and explains itself on hover.
+  is the median daily revenue of the 8 weeks right before the review period, so a drop inside the review period
+  cannot pull it down. The line and the gray band are drawn only over those 8 weeks; across the review period the
+  line turns dashed (the yardstick to compare with). It is named at its right end and explains itself on hover.
 - Default window: the last two full weeks (Monday to Sunday), so both periods have the same weekdays and weekends.
 - Page order: KPI row → daily trend → VIP and channel → VIP × channel drill-down. Each chart has a
   one-line takeaway under its title.
