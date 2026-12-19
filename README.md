@@ -119,7 +119,9 @@ without visitors; the first visit after that takes about a minute.)
 - Page order: KPI row → daily trend → VIP and channel → VIP × channel drill-down. Each chart has a
   one-line takeaway under its title.
 - Each chart highlights one key point: biggest VIP drop (red band), biggest channel drop (red) and rise (green)
-  with the rest in gray, and the biggest loss outlined in the grid.
+  with the rest in gray, and the biggest loss outlined in the grid. The "Biggest drop" band and the grid's
+  biggest-loss frame are only the starting hint: once a VIP tier or channel is picked they give way to the
+  selection, and the chart subtitles describe the picked group instead.
 - Colours follow the common convention: **red = decrease, green = increase**, always with ▲ ▼ arrows.
 - Revenue is the main KPI. Active players and bets sit together in a smaller gray "For context" card with one
   plain sentence on what they mean (for example, players and bets barely changed, so the drop is not about fewer players).

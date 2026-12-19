@@ -752,6 +752,7 @@ def update_vip(start, end, vip, chans):
     opacity = [1.0 if tier in selected else 0.3 for tier in t["tier"]]
     chan_note = "" if is_all(chans, CHANNEL_NAMES) else f" In {', '.join(c for c in CHANNEL_NAMES if c in chans)} only."
     worst = t.loc[t["change"].idxmin()] if t["change"].min() < 0 else None
+    focused = not (is_all(vip, TIER_NAMES) and is_all(chans, CHANNEL_NAMES))
 
     fig = new_fig()
     fig.add_trace(go.Bar(x=t["tier"], y=t["comparison"], name=f"Comparison ({p['comparison_label']})",
@@ -769,7 +770,7 @@ def update_vip(start, end, vip, chans):
         fig.add_annotation(x=r["tier"], y=max(r["comparison"], r["review"]), yanchor="bottom", yshift=4,
                            showarrow=False, text=f"<b>{pct_text(r['pct'])}</b>",
                            font=dict(size=12, color=RED if r["change"] < 0 else GREEN_TEXT))
-    if worst is not None:
+    if worst is not None and not focused:   # "Biggest drop" is only the starting hint, before anything is picked
         i = TIER_NAMES.index(worst["tier"])
         fig.add_shape(type="rect", xref="x", yref="paper", x0=i - 0.48, x1=i + 0.48, y0=0, y1=1,
                       fillcolor=RED, opacity=0.07, line_width=0, layer="below")
@@ -782,8 +783,15 @@ def update_vip(start, end, vip, chans):
                       margin=dict(t=36, b=70))
     fig.update_yaxes(range=[0, top * 1.18], tickformat="~s",
                      title=dict(text="Revenue (credits)", font=dict(color=INK_2)))
-    subtitle = (f"{worst['tier']} lost the most: {signed_k(worst['change'])} credits ({pct_text(worst['pct'])})."
-                if worst is not None else "No VIP tier lost revenue.") + chan_note
+    if not is_all(vip, TIER_NAMES):
+        # Talk about the tiers that are picked, not the overall biggest drop
+        picked = t[t["tier"].isin(vip)]
+        before, change = picked["comparison"].sum(), picked["change"].sum()
+        pct = change / before * 100 if before else None
+        subtitle = (f"{', '.join(picked['tier'])}: {signed_k(change)} credits ({pct_text(pct)})." + chan_note)
+    else:
+        subtitle = (f"{worst['tier']} lost the most: {signed_k(worst['change'])} credits ({pct_text(worst['pct'])})."
+                    if worst is not None else "No VIP tier lost revenue.") + chan_note
     return fig, subtitle, table(t, {"tier": "VIP tier", "comparison": p["comparison_label"],
                                     "review": p["review_label"], "change": "Change", "pct": "Change %"})
 
@@ -919,7 +927,9 @@ def update_heat(start, end, vip, chans):
     if worst["change"] < 0:
         subtitle += f" Biggest loss: {worst['tier']} in {worst['channel']}, {signed_k(worst['change'])}."
     if focused:
-        subtitle += f" Framed: {focus_label(vip, chans)}."
+        framed = t[(t["tier"].isin(vip or TIER_NAMES)) & (t["channel"].isin(chans or CHANNEL_NAMES))]
+        subtitle = (f"Credits vs {p['comparison_label']} (red = loss, green = gain). "
+                    f"Framed: {focus_label(vip, chans)}, {signed_k(framed['change'].sum())} credits.")
     out = t.sort_values("change")
     return fig, subtitle, table(out, {"tier": "VIP tier", "channel": "Channel", "comparison": p["comparison_label"],
                                       "review": p["review_label"], "change": "Change", "pct": "Change %"})
