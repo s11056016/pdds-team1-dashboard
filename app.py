@@ -276,7 +276,7 @@ app.layout = html.Div(className="page", children=[
         html.Div(className="top-row", children=[
             html.Div([
                 html.Div(className="brand", children=[
-                    html.Span("FG", className="brand-mark"),
+                    html.Img(src=app.get_asset_url("fish.svg"), className="brand-fish", alt="Fish logo"),
                     html.Span(COMPANY, className="brand-name"),
                     html.Span("Team 01", className="brand-team"),
                 ]),

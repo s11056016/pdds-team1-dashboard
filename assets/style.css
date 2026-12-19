@@ -158,3 +158,4 @@ footer { color: var(--ink-2); font-size: 12px; margin-top: 4px; }
 .brand-name { font-weight: 600; color: var(--ink); }
 .brand-team { color: var(--ink-2); font-size: 12px; border-left: 1px solid var(--line); padding-left: 8px; }
 .audience { margin: 1px 0 0; font-size: 12px; font-weight: 600; color: var(--blue); }
+.brand-fish { width: 32px; height: 18px; display: block; }
