@@ -381,9 +381,9 @@ app.layout = html.Div(className="page", children=[
                     html.Li("Pick the review period. By default (Auto) it is compared with the same number of days right "
                             "before it; you can also pick your own comparison dates, for example an earlier campaign."),
                     html.Li("Read the three numbers, then the daily revenue: when did it change?"),
-                    html.Li("Revenue by VIP and bets by channel: which group changed most?"),
-                    html.Li("The VIP × channel grid shows where revenue was lost. Click a VIP bar, a channel line "
-                            "or a grid cell: every number and chart on the page changes to match."),
+                    html.Li("Revenue by VIP and the VIP × channel grid: which group lost revenue, and in which channel?"),
+                    html.Li("Daily bets by channel: zoom in on that channel day by day. Click a VIP bar, a grid cell "
+                            "or a channel line: every number and chart on the page changes to match."),
                 ]),
             ]),
         ]),
@@ -467,23 +467,23 @@ app.layout = html.Div(className="page", children=[
                   "(red ▼ = down, green ▲ = up). Click a bar to focus the whole page on that VIP tier; click others "
                   "to add them. When channels are selected, the bars count only those channels.",
              clickable=True),
-        # View 3 - daily bets by channel
-        card("Daily bets by channel", "chan-sub", "chan-graph", "chan-table",
-             info="Number of bets per day in each channel, comparison period (light gray shading) then review period "
-                  "(light blue shading). "
-                  "Red = the channel with the biggest drop, green = the biggest rise, gray = the rest. "
-                  "The dotted line marks the Festival launch. Click a line or its name to focus the whole page "
-                  "on that channel.",
+        # View 3 - drill-down: find the VIP tier and channel that lost revenue
+        card("Revenue change by VIP and channel", "heat-sub", "heat-graph", "heat-table",
+             note="Festival opened on 15 Nov, so it has little or no comparison data: its cells are mostly new revenue.",
+             info="Each cell is review-period revenue minus comparison-period revenue, in credits. "
+                  "Red = loss, green = gain, gray = little change. The black frame starts on the biggest loss. "
+                  "Click a cell to focus the whole page on that VIP tier and channel; click it again to show everything. "
+                  "When you pick VIP tiers or channels anywhere on the page, the frame moves to them.",
              clickable=True),
     ]),
 
-    # View 4 - drill-down
-    card("Revenue change by VIP and channel", "heat-sub", "heat-graph", "heat-table",
-         note="Festival opened on 15 Nov, so it has little or no comparison data: its cells are mostly new revenue.",
-         info="Each cell is review-period revenue minus comparison-period revenue, in credits. "
-              "Red = loss, green = gain, gray = little change. The black frame starts on the biggest loss. "
-              "Click a cell to focus the whole page on that VIP tier and channel; click it again to show everything. "
-              "When you pick VIP tiers or channels anywhere on the page, the frame moves to them.",
+    # View 4 - daily bets by channel: zoom in on the channel the grid points to
+    card("Daily bets by channel", "chan-sub", "chan-graph", "chan-table",
+         info="Number of bets per day in each channel, comparison period (light gray shading) then review period "
+              "(light blue shading). "
+              "Red = the channel with the biggest drop, green = the biggest rise, gray = the rest. "
+              "The dotted line marks the Festival launch. Click a line or its name to focus the whole page "
+              "on that channel.",
          clickable=True),
 
     html.Details(className="glossary card", children=[
@@ -853,7 +853,7 @@ def update_vip(p, vip, chans):
                                     "review": p["review_label"], "change": "Change", "pct": "Change %"})
 
 
-# ---------------------------------------------------------------- View 3: daily bets by channel
+# ---------------------------------------------------------------- View 4: daily bets by channel
 def update_channels(p, vip, chans):
     height = 320
     if p is None or not p["has_comparison"]:
@@ -943,7 +943,7 @@ def update_channels(p, vip, chans):
                                     "review": f"Bets/day {p['review_label']}", "change": "Change", "pct": "Change %"})
 
 
-# ---------------------------------------------------------------- View 4: VIP x channel drill-down
+# ---------------------------------------------------------------- View 3: VIP x channel drill-down
 def update_heat(p, vip, chans):
     height = 320
     if p is None or not p["has_comparison"]:

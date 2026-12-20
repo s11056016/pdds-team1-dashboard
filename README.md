@@ -75,8 +75,8 @@ Designed pattern in the data (modelled on real game operations):
 | KPI row + headline | `update_header` | Did revenue, active players and bets go up or down? |
 | Daily revenue | `update_trend` | When did revenue change, and is it outside the usual range? |
 | Revenue by VIP | `update_vip` | Which VIP tier changed most? |
-| Daily bets by channel | `update_channels` | Which channel lost or gained bets? |
 | Revenue change by VIP and channel | `update_heat` | Exactly where was revenue lost? |
+| Daily bets by channel | `update_channels` | Zoom in on that channel: how did its bets change day by day? |
 
 Shared controls (one bar above the charts that stays on screen while scrolling): review period with any
 start and end date (default: the last two full weeks, 16–29 Nov), a comparison period, VIP segments and channels.
@@ -124,8 +124,9 @@ without visitors; the first visit after that takes about a minute.)
   at those weeks and continues through the review period), with an "About this chart" explanation that opens only when clicked. A dashed **mean** line
   shows the average day over the whole history (first day to last), named at its right end and explained on hover.
 - Default window: the last two full weeks (Monday to Sunday), so both periods have the same weekdays and weekends.
-- Page order: KPI row → daily trend → VIP and channel → VIP × channel drill-down. Each chart has a
-  one-line takeaway under its title.
+- Page order: KPI row → daily trend → revenue by VIP next to the VIP × channel grid → daily bets by channel.
+  The grid comes before the channel chart because the team uses it to find the channel that lost revenue, then
+  zooms in on that channel day by day. Each chart has a one-line takeaway under its title.
 - Each chart highlights one key point: biggest VIP drop (red band), biggest channel drop (red) and rise (green)
   with the rest in gray, and the biggest loss outlined in the grid. The "Biggest drop" band and the grid's
   biggest-loss frame are only the starting hint: once a VIP tier or channel is picked they give way to the
